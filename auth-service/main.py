@@ -1,22 +1,33 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from contextlib import asynccontextmanager
 from pathlib import Path
 from sqlalchemy import text
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 from config import get_settings
 from middleware import TenantIsolationMiddleware, ErrorHandlerMiddleware
 from routes import auth, health, entra_id, roles, organizations
 from routes import oauth, mfa, admin
+from services.rate_limiter import limiter
 from database import async_engine
 from models import Base
 import logging
 
 settings = get_settings()
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s  %(levelname)-8s  %(name)s  %(message)s",
+    datefmt="%H:%M:%S",
+)
 logger = logging.getLogger(__name__)
+
+# Suppress SQLAlchemy query noise unless DEBUG is True
+if not get_settings().DEBUG:
+    logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
 
 
 async def _run_safe_migrations(conn):
@@ -25,6 +36,9 @@ async def _run_safe_migrations(conn):
     Uses IF NOT EXISTS so it is idempotent — safe to run on every startup.
     """
     migrations = [
+        # Fix old NOT NULL constraints — users/tokens start without an org
+        "ALTER TABLE users ALTER COLUMN organization_id DROP NOT NULL",
+        "ALTER TABLE password_reset_tokens ALTER COLUMN organization_id DROP NOT NULL",
         # organizations
         "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS slug VARCHAR(255) UNIQUE",
         "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS description TEXT",
@@ -83,7 +97,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# ── CORS ─────────────────────────────────────────────────────────────────────
+# SlowAPI rate-limiter state — must be set before routes are called
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+# ── Middleware (order matters: last added = outermost = runs first) ───────────
+# TenantIsolation is innermost (added first)
+app.add_middleware(TenantIsolationMiddleware)
+# ErrorHandler wraps it
+app.add_middleware(ErrorHandlerMiddleware)
+# CORS is outermost (added last) — guarantees headers on ALL responses,
+# including 5xx error responses from ErrorHandlerMiddleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -91,9 +115,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-app.add_middleware(ErrorHandlerMiddleware)
-app.add_middleware(TenantIsolationMiddleware)
 
 # ── Routers ──────────────────────────────────────────────────────────────────
 app.include_router(auth.router)

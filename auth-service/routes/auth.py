@@ -616,11 +616,15 @@ async def forgot_password(
         await db.commit()
 
         reset_link = f"{settings.FRONTEND_URL}/reset-password?token={raw_token}"
-        await send_password_reset_email(
-            to_email=str(user.email),
-            reset_link=reset_link,
-            org_name="",
-        )
+        try:
+            await send_password_reset_email(
+                to_email=str(user.email),
+                reset_link=reset_link,
+                org_name="",
+            )
+        except Exception as email_err:
+            import logging as _log
+            _log.getLogger(__name__).warning("Failed to send reset email: %s", email_err)
 
     return {"message": "If an account with that email exists, a reset link has been sent."}
 
