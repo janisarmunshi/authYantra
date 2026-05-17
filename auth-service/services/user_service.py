@@ -95,6 +95,8 @@ class UserService:
         org_id: UUID,
         role: str = "member",
         set_default: bool = False,
+        invited_by: Optional[UUID] = None,
+        invited_at=None,
     ) -> Tuple[Optional[UserOrganization], Optional[str]]:
         """Add user to org. If set_default, also update user.organization_id."""
         try:
@@ -108,13 +110,6 @@ class UserService:
                 return None, "User is already a member of this organization"
 
             if set_default:
-                # Clear existing default
-                await db.execute(
-                    select(UserOrganization).where(
-                        UserOrganization.user_id == user_id,
-                        UserOrganization.is_default == True,
-                    )
-                )
                 existing_defaults = await db.execute(
                     select(UserOrganization).where(
                         UserOrganization.user_id == user_id,
@@ -129,6 +124,8 @@ class UserService:
                 org_id=org_id,
                 role=role,
                 is_default=set_default,
+                invited_by=invited_by,
+                invited_at=invited_at,
             )
             db.add(membership)
 

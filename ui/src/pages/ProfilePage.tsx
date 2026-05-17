@@ -279,11 +279,11 @@ export function ProfilePage() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: authApi.deleteMe,
+    mutationFn: authApi.deactivateMe,
     onSuccess: () => { logout(); navigate('/login') },
     onError: (err: unknown) => {
       const e = err as { response?: { data?: { detail?: string } } }
-      setDeleteError(e?.response?.data?.detail ?? 'Failed to delete account')
+      setDeleteError(e?.response?.data?.detail ?? 'Failed to deactivate account')
     },
   })
 
@@ -380,7 +380,7 @@ export function ProfilePage() {
           Delete Account
         </h3>
         <p className="text-sm text-slate-500 mb-4">
-          Permanently delete your account and remove you from all organizations. Cannot be undone.
+          Deactivate your account. You will be signed out and cannot log in. An admin can reactivate it.
         </p>
         {deleteError && (
           <div className="flex items-start gap-2 p-3 mb-4 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm">
@@ -412,7 +412,7 @@ export function ProfilePage() {
                 className="flex-1 flex items-center justify-center gap-2 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-sm font-medium disabled:opacity-60"
               >
                 {deleteMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-                Yes, Delete My Account
+                Yes, Deactivate My Account
               </button>
             </div>
           </div>

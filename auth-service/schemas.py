@@ -1,14 +1,36 @@
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 from uuid import UUID
 
 ROLE_PATTERN = "^(owner|admin|developer|auditor|billing|member)$"
+SSO_PROVIDERS = {"google", "microsoft", "github", "facebook", "linkedin", "saml", "oidc"}
+HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+
+# ── CRUDX permissions schema ──────────────────────────────────────────────────
+
+class CrudxFlags(BaseModel):
+    """Boolean CRUDX permission flags for a single endpoint."""
+    create: bool = False
+    read: bool = False
+    update: bool = False
+    delete: bool = False
+    execute: bool = False
+
+    def any_granted(self) -> bool:
+        return any([self.create, self.read, self.update, self.delete, self.execute])
+
+
+# Role.permissions is validated as Dict[endpoint_id_str, CrudxFlags]
+RolePermissionsType = Dict[str, CrudxFlags]
+
 
 # ── Organization ──────────────────────────────────────────────────────────────
 
 class OrganizationCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
+    description: Optional[str] = None
 
 
 class OrganizationUpdate(BaseModel):
@@ -16,6 +38,9 @@ class OrganizationUpdate(BaseModel):
     description: Optional[str] = None
     mfa_required: Optional[bool] = None
     allowed_email_domains: Optional[List[str]] = None
+
+
+OrganizationEntraIDUpdate = OrganizationUpdate  # backwards compat alias
 
 
 class OrganizationResponse(BaseModel):
@@ -32,10 +57,6 @@ class OrganizationResponse(BaseModel):
 
     class Config:
         from_attributes = True
-
-
-# Backwards-compatibility alias
-OrganizationEntraIDUpdate = OrganizationUpdate
 
 
 class OrgSummary(BaseModel):
@@ -56,9 +77,19 @@ class OrgMemberResponse(BaseModel):
     user_id: str
     email: str
     username: Optional[str]
+    display_name: Optional[str] = None
     role: str
+    is_active: bool = True
     is_default: bool
+    invited_by: Optional[str] = None
+    invited_at: Optional[datetime] = None
     joined_at: datetime
+
+
+class MembershipUpdateRequest(BaseModel):
+    """Promote/demote or activate/deactivate a membership."""
+    role: Optional[str] = Field(None, pattern=ROLE_PATTERN)
+    is_active: Optional[bool] = None
 
 
 class OrgInviteCreate(BaseModel):
@@ -74,6 +105,7 @@ class OrgInviteResponse(BaseModel):
     id: str
     invited_email: str
     role: str
+    invite_type: str
     expires_at: datetime
     accepted_at: Optional[datetime]
 
@@ -84,12 +116,14 @@ class UserRegister(BaseModel):
     email: EmailStr
     username: Optional[str] = Field(None, min_length=3, max_length=255)
     password: str = Field(..., min_length=8)
+    # Optional invite token — if provided, user is auto-joined to the org
+    invite_token: Optional[str] = None
 
 
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
-    mfa_code: Optional[str] = None   # TOTP or backup code if MFA is enabled
+    mfa_code: Optional[str] = None
 
 
 class UserResponse(BaseModel):
@@ -133,8 +167,8 @@ class LoginResponse(BaseModel):
     org_id: Optional[str] = None
     needs_org_selection: bool = False
     organizations: List[OrgSummary] = []
-    mfa_required: bool = False      # True → client must submit MFA code before receiving tokens
-    mfa_token: Optional[str] = None # Short-lived token for the MFA challenge step
+    mfa_required: bool = False
+    mfa_token: Optional[str] = None
 
 
 class TokenRefreshRequest(BaseModel):
@@ -161,43 +195,50 @@ class TokenRevokeRequest(BaseModel):
 class RoleCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = Field(None, max_length=500)
-    permissions: Dict[str, List[str]] = Field(default={})
+    # {endpoint_id: {create, read, update, delete, execute}}
+    permissions: Dict[str, Dict[str, bool]] = Field(default={})
+
+    @field_validator("permissions")
+    @classmethod
+    def validate_permissions(cls, v: dict) -> dict:
+        allowed = {"create", "read", "update", "delete", "execute"}
+        for endpoint_id, flags in v.items():
+            if not isinstance(flags, dict):
+                raise ValueError(f"Permissions for {endpoint_id} must be a dict")
+            invalid = set(flags.keys()) - allowed
+            if invalid:
+                raise ValueError(f"Invalid permission flags: {invalid}. Allowed: {allowed}")
+        return v
 
 
 class RoleUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = None
-    permissions: Optional[Dict[str, List[str]]] = None
+    permissions: Optional[Dict[str, Dict[str, bool]]] = None
     is_active: Optional[bool] = None
+
+    @field_validator("permissions")
+    @classmethod
+    def validate_permissions(cls, v: Optional[dict]) -> Optional[dict]:
+        if v is None:
+            return v
+        allowed = {"create", "read", "update", "delete", "execute"}
+        for endpoint_id, flags in v.items():
+            if not isinstance(flags, dict):
+                raise ValueError(f"Permissions for {endpoint_id} must be a dict")
+            invalid = set(flags.keys()) - allowed
+            if invalid:
+                raise ValueError(f"Invalid permission flags: {invalid}")
+        return v
 
 
 class RoleResponse(BaseModel):
     id: UUID
     name: str
     description: Optional[str]
-    permissions: Dict[str, List[str]]
+    permissions: Dict[str, Dict[str, bool]]
     is_active: bool
     is_system: bool
-
-    class Config:
-        from_attributes = True
-
-
-# ── Endpoint ──────────────────────────────────────────────────────────────────
-
-class EndpointRegisterRequest(BaseModel):
-    endpoint: str = Field(..., min_length=1)
-    actions: List[str] = Field(default=["read", "write", "delete", "modify"])
-    description: Optional[str] = Field(None, max_length=500)
-
-
-class EndpointResponse(BaseModel):
-    id: UUID
-    endpoint: str
-    actions: List[str]
-    description: Optional[str]
-    created_at: datetime
-    updated_at: datetime
 
     class Config:
         from_attributes = True
@@ -209,21 +250,73 @@ class UserRoleAssignRequest(BaseModel):
     role_id: UUID
 
 
+# ── Endpoint ──────────────────────────────────────────────────────────────────
+
+class EndpointRegisterRequest(BaseModel):
+    name: Optional[str] = Field(None, max_length=255)
+    code: Optional[str] = Field(None, max_length=255, description="Machine identifier e.g. GET_USERS")
+    endpoint: str = Field(..., min_length=1, description="Path e.g. /api/users")
+    method: Optional[str] = Field(None, description="HTTP method: GET|POST|PUT|PATCH|DELETE")
+    application_id: Optional[UUID] = Field(None, description="Required for new endpoints")
+    actions: List[str] = Field(default=["read"])
+    description: Optional[str] = Field(None, max_length=500)
+
+    @field_validator("method")
+    @classmethod
+    def validate_method(cls, v: Optional[str]) -> Optional[str]:
+        if v and v.upper() not in HTTP_METHODS:
+            raise ValueError(f"method must be one of {HTTP_METHODS}")
+        return v.upper() if v else v
+
+
+class EndpointResponse(BaseModel):
+    id: UUID
+    organization_id: Optional[UUID] = None
+    application_id: Optional[UUID] = None
+    name: Optional[str]
+    code: Optional[str]
+    endpoint: str
+    method: Optional[str]
+    actions: List[str]
+    description: Optional[str]
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 # ── Registered App ────────────────────────────────────────────────────────────
 
 class RegisteredAppCreate(BaseModel):
     app_name: str = Field(..., min_length=1, max_length=255)
-    app_type: str = Field(..., description="web | desktop | mobile | service")
+    app_type: str = Field("web", description="web | desktop | mobile | service")
+    client_id: Optional[str] = Field(None, description="Custom client_id; auto-generated if omitted")
+    slug: Optional[str] = Field(None, max_length=255)
+    description: Optional[str] = None
     redirect_uris: List[str] = Field(default=[])
     allowed_scopes: List[str] = Field(default=["openid", "profile", "email"])
     allowed_grant_types: List[str] = Field(default=["authorization_code", "refresh_token"])
     is_confidential: bool = True
 
 
+class RegisteredAppUpdate(BaseModel):
+    app_name: Optional[str] = None
+    description: Optional[str] = None
+    redirect_uris: Optional[List[str]] = None
+    allowed_scopes: Optional[List[str]] = None
+    allowed_grant_types: Optional[List[str]] = None
+    is_active: Optional[bool] = None
+
+
 class RegisteredAppResponse(BaseModel):
     id: UUID
+    organization_id: Optional[UUID] = None
     app_name: str
     app_type: str
+    slug: Optional[str] = None
+    description: Optional[str] = None
     client_id: Optional[str] = None
     api_key: str
     redirect_uris: List[str] = []
@@ -236,6 +329,103 @@ class RegisteredAppResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+# ── User Endpoint Permissions ─────────────────────────────────────────────────
+
+class UserEndpointPermissionCreate(BaseModel):
+    endpoint_id: UUID
+    can_create: bool = False
+    can_read: bool = False
+    can_update: bool = False
+    can_delete: bool = False
+    can_execute: bool = False
+
+
+class UserEndpointPermissionUpdate(BaseModel):
+    can_create: Optional[bool] = None
+    can_read: Optional[bool] = None
+    can_update: Optional[bool] = None
+    can_delete: Optional[bool] = None
+    can_execute: Optional[bool] = None
+
+
+class UserEndpointPermissionResponse(BaseModel):
+    id: UUID
+    user_id: UUID
+    endpoint_id: UUID
+    org_id: UUID
+    can_create: bool
+    can_read: bool
+    can_update: bool
+    can_delete: bool
+    can_execute: bool
+    granted_by: Optional[UUID]
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class EffectivePermissionResponse(BaseModel):
+    """Aggregated effective permissions for a user on an endpoint."""
+    endpoint_id: str
+    endpoint_path: str
+    endpoint_method: Optional[str]
+    source: str   # "admin_override" | "direct" | "role" | "none"
+    can_create: bool
+    can_read: bool
+    can_update: bool
+    can_delete: bool
+    can_execute: bool
+
+
+# ── Application SSO Providers ─────────────────────────────────────────────────
+
+class ApplicationSSOProviderCreate(BaseModel):
+    provider: str = Field(..., description="google|microsoft|github|facebook|linkedin|saml|oidc")
+    display_name: Optional[str] = None
+    client_id: str = Field(..., min_length=1)
+    client_secret: str = Field(..., min_length=1)
+    tenant_id: Optional[str] = None     # Microsoft-specific
+    redirect_uri: str = Field(..., min_length=1)
+    scopes: List[str] = Field(default=["openid", "profile", "email"])
+    extra_config: Dict[str, Any] = Field(default={})
+
+    @field_validator("provider")
+    @classmethod
+    def validate_provider(cls, v: str) -> str:
+        if v not in SSO_PROVIDERS:
+            raise ValueError(f"provider must be one of {SSO_PROVIDERS}")
+        return v
+
+
+class ApplicationSSOProviderUpdate(BaseModel):
+    display_name: Optional[str] = None
+    client_id: Optional[str] = None
+    client_secret: Optional[str] = None
+    tenant_id: Optional[str] = None
+    redirect_uri: Optional[str] = None
+    scopes: Optional[List[str]] = None
+    extra_config: Optional[Dict[str, Any]] = None
+    is_active: Optional[bool] = None
+
+
+class ApplicationSSOProviderResponse(BaseModel):
+    id: UUID
+    application_id: UUID
+    provider: str
+    display_name: Optional[str]
+    redirect_uri: str
+    scopes: List[str]
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+    # Secrets are never returned; only existence is indicated
+    has_client_id: bool = True
+    has_client_secret: bool = True
+    has_tenant_id: bool = False
 
 
 # ── Password ──────────────────────────────────────────────────────────────────
@@ -263,10 +453,9 @@ class ResetPasswordVerifyResponse(BaseModel):
 # ── MFA ───────────────────────────────────────────────────────────────────────
 
 class MfaSetupResponse(BaseModel):
-    """Returned when initiating TOTP setup — client must display the QR code."""
     credential_id: str
-    totp_uri: str          # otpauth:// URI for QR code
-    secret: str            # base32 secret (show once, user saves it)
+    totp_uri: str
+    secret: str
     backup_codes: List[str]
 
 
@@ -276,8 +465,7 @@ class MfaVerifyRequest(BaseModel):
 
 
 class MfaChallengeRequest(BaseModel):
-    """Submitted to complete login when mfa_required=True in LoginResponse."""
-    mfa_token: str         # short-lived token from LoginResponse
+    mfa_token: str
     code: str = Field(..., min_length=6, max_length=8)
 
 
@@ -287,11 +475,11 @@ class MfaStatusResponse(BaseModel):
     last_used_at: Optional[datetime]
 
 
-# ── Identity Provider ─────────────────────────────────────────────────────────
+# ── Identity Provider (legacy org-level) ──────────────────────────────────────
 
 class IdentityProviderCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
-    type: str = Field(..., description="google | github | microsoft | saml | oidc | magic_link")
+    type: str
     config: Dict[str, Any] = Field(default={})
     attribute_mapping: Dict[str, str] = Field(default={})
     auto_provision: bool = True
@@ -336,14 +524,13 @@ class AuditLogResponse(BaseModel):
 # ── OAuth 2.0 ─────────────────────────────────────────────────────────────────
 
 class OAuthTokenRequest(BaseModel):
-    """Form-encoded body for POST /oauth/token"""
     grant_type: str
     code: Optional[str] = None
     redirect_uri: Optional[str] = None
     client_id: Optional[str] = None
     client_secret: Optional[str] = None
     refresh_token: Optional[str] = None
-    code_verifier: Optional[str] = None   # PKCE
+    code_verifier: Optional[str] = None
     scope: Optional[str] = None
 
 
@@ -353,7 +540,7 @@ class OAuthTokenResponse(BaseModel):
     expires_in: int
     refresh_token: Optional[str] = None
     scope: Optional[str] = None
-    id_token: Optional[str] = None        # OIDC ID token
+    id_token: Optional[str] = None
 
 
 # ── Entra ID ──────────────────────────────────────────────────────────────────

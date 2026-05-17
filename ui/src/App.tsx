@@ -13,6 +13,7 @@ import { EndpointsPage } from '@/pages/endpoints/EndpointsPage'
 import { AppsPage } from '@/pages/apps/AppsPage'
 import { ProfilePage } from '@/pages/ProfilePage'
 import { AuditLogsPage } from '@/pages/audit/AuditLogsPage'
+import { OAuthConsentPage } from '@/pages/oauth/OAuthConsentPage'
 import { Loader2 } from 'lucide-react'
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -35,6 +36,8 @@ function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
+      {/* Public OAuth consent page — no auth wrapper, handles its own login */}
+      <Route path="/oauth/consent" element={<OAuthConsentPage />} />
 
       <Route
         path="/"
@@ -53,6 +56,7 @@ function App() {
         <Route path="apps" element={<AppsPage />} />
         <Route path="audit" element={<AuditLogsPage />} />
         <Route path="profile" element={<ProfilePage />} />
+        {/* Organization detail now uses search params for tabs */}
       </Route>
 
       {/* Catch-all */}

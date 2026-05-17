@@ -1,4 +1,4 @@
-// ─── Organizations ────────────────────────────────────────────────────────────
+// ─── Organization ─────────────────────────────────────────────────────────────
 
 export interface Organization {
   id: string
@@ -24,8 +24,12 @@ export interface OrgMember {
   user_id: string
   email: string
   username: string | null
+  display_name: string | null
   role: string
+  is_active: boolean
   is_default: boolean
+  invited_by: string | null
+  invited_at: string | null
   joined_at: string
 }
 
@@ -33,12 +37,21 @@ export interface OrgInvite {
   id: string
   invited_email: string
   role: string
+  invite_type: 'membership' | 'signup'
   expires_at: string
   accepted_at: string | null
 }
 
 export interface CreateOrganizationRequest {
   name: string
+  description?: string
+}
+
+export interface UpdateOrganizationRequest {
+  name?: string
+  description?: string
+  mfa_required?: boolean
+  allowed_email_domains?: string[]
 }
 
 export interface UpdateEntraIdRequest {
@@ -64,21 +77,44 @@ export interface IdentityProvider {
   updated_at: string
 }
 
-export interface CreateIdentityProviderRequest {
-  name: string
-  type: IdpType
-  config: Record<string, unknown>
-  attribute_mapping: Record<string, string>
-  auto_provision: boolean
-  default_role: MembershipRole
+// ─── Application SSO Providers ────────────────────────────────────────────────
+
+export type SSOProviderType = 'google' | 'microsoft' | 'github' | 'facebook' | 'linkedin' | 'saml' | 'oidc'
+
+export interface ApplicationSSOProvider {
+  id: string
+  application_id: string
+  provider: SSOProviderType
+  display_name: string | null
+  redirect_uri: string
+  scopes: string[]
+  is_active: boolean
+  has_client_id: boolean
+  has_client_secret: boolean
+  has_tenant_id: boolean
+  created_at: string
+  updated_at: string
 }
 
-export interface UpdateIdentityProviderRequest {
-  name?: string
-  config?: Record<string, unknown>
-  attribute_mapping?: Record<string, string>
-  auto_provision?: boolean
-  default_role?: MembershipRole
+export interface CreateSSOProviderRequest {
+  provider: SSOProviderType
+  display_name?: string
+  client_id: string
+  client_secret: string
+  tenant_id?: string
+  redirect_uri: string
+  scopes?: string[]
+  extra_config?: Record<string, unknown>
+}
+
+export interface UpdateSSOProviderRequest {
+  display_name?: string
+  client_id?: string
+  client_secret?: string
+  tenant_id?: string
+  redirect_uri?: string
+  scopes?: string[]
+  extra_config?: Record<string, unknown>
   is_active?: boolean
 }
 
@@ -105,6 +141,7 @@ export interface RegisterUserRequest {
   email: string
   password: string
   username?: string
+  invite_token?: string
 }
 
 export interface LoginRequest {
@@ -146,12 +183,20 @@ export interface TokenPayload {
 
 // ─── Roles ────────────────────────────────────────────────────────────────────
 
+export interface CrudxFlags {
+  create: boolean
+  read: boolean
+  update: boolean
+  delete: boolean
+  execute: boolean
+}
+
 export interface Role {
   id: string
   organization_id: string
   name: string
   description: string | null
-  permissions: Record<string, string[]>
+  permissions: Record<string, CrudxFlags>
   is_active: boolean
   is_system: boolean
   created_at: string
@@ -161,13 +206,13 @@ export interface Role {
 export interface CreateRoleRequest {
   name: string
   description?: string
-  permissions: Record<string, string[]>
+  permissions: Record<string, Partial<CrudxFlags>>
 }
 
 export interface UpdateRoleRequest {
   name?: string
   description?: string
-  permissions?: Record<string, string[]>
+  permissions?: Record<string, Partial<CrudxFlags>>
   is_active?: boolean
 }
 
@@ -178,6 +223,8 @@ export interface RegisteredApp {
   organization_id: string
   app_name: string
   app_type: 'web' | 'desktop' | 'mobile' | 'service'
+  slug: string | null
+  description: string | null
   client_id: string | null
   api_key: string
   redirect_uris: string[]
@@ -194,10 +241,22 @@ export interface RegisteredApp {
 export interface CreateAppRequest {
   app_name: string
   app_type: 'web' | 'desktop' | 'mobile' | 'service'
+  slug?: string
+  description?: string
+  client_id?: string
   redirect_uris: string[]
   allowed_scopes?: string[]
   allowed_grant_types?: string[]
   is_confidential?: boolean
+}
+
+export interface UpdateAppRequest {
+  app_name?: string
+  description?: string
+  redirect_uris?: string[]
+  allowed_scopes?: string[]
+  allowed_grant_types?: string[]
+  is_active?: boolean
 }
 
 // ─── Endpoints ────────────────────────────────────────────────────────────────
@@ -205,17 +264,72 @@ export interface CreateAppRequest {
 export interface RegisteredEndpoint {
   id: string
   organization_id: string
+  application_id: string | null
+  name: string | null
+  code: string | null
   endpoint: string
+  method: string | null
   actions: string[]
   description: string | null
+  is_active: boolean
   created_at: string
   updated_at: string
 }
 
 export interface RegisterEndpointRequest {
+  name?: string
+  code?: string
   endpoint: string
-  actions: string[]
+  method?: string
+  application_id?: string
+  actions?: string[]
   description?: string
+}
+
+// ─── Permissions ──────────────────────────────────────────────────────────────
+
+export interface UserEndpointPermission {
+  id: string
+  user_id: string
+  endpoint_id: string
+  org_id: string
+  can_create: boolean
+  can_read: boolean
+  can_update: boolean
+  can_delete: boolean
+  can_execute: boolean
+  granted_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface CreatePermissionRequest {
+  endpoint_id: string
+  can_create?: boolean
+  can_read?: boolean
+  can_update?: boolean
+  can_delete?: boolean
+  can_execute?: boolean
+}
+
+export interface UpdatePermissionRequest {
+  can_create?: boolean
+  can_read?: boolean
+  can_update?: boolean
+  can_delete?: boolean
+  can_execute?: boolean
+}
+
+export interface EffectivePermission {
+  endpoint_id: string
+  endpoint_path: string
+  endpoint_method: string | null
+  source: 'admin_override' | 'direct' | 'role' | 'none'
+  can_create: boolean
+  can_read: boolean
+  can_update: boolean
+  can_delete: boolean
+  can_execute: boolean
 }
 
 // ─── MFA ──────────────────────────────────────────────────────────────────────

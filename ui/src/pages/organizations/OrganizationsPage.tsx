@@ -133,7 +133,7 @@ function OrgCard({ org, isCurrent }: { org: OrgSummary; isCurrent: boolean }) {
           <div>
             <div className="flex items-center gap-2">
               <p className="font-semibold text-slate-900">{org.name}</p>
-              {org.is_default && <Star className="h-3.5 w-3.5 text-amber-400 fill-amber-400" title="Default" />}
+              {org.is_default && <span title="Default"><Star className="h-3.5 w-3.5 text-amber-400 fill-amber-400" /></span>}
               {isCurrent && (
                 <span className="text-xs px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded font-medium">Active</span>
               )}
@@ -146,7 +146,7 @@ function OrgCard({ org, isCurrent }: { org: OrgSummary; isCurrent: boolean }) {
           }
         </div>
 
-        {org.role === 'admin' && (
+        {['owner', 'admin'].includes(org.role) && (
           <div className="ml-3 flex items-center gap-1 shrink-0">
             {!confirmDelete ? (
               <button

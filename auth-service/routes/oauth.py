@@ -16,7 +16,7 @@ OIDC:
 import base64
 import hashlib
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlencode
 from uuid import UUID
@@ -69,14 +69,21 @@ async def _get_app_by_client_id(db: AsyncSession, client_id: str) -> Optional[Re
     return r.scalar_one_or_none()
 
 
-def _build_id_token(user: User, org_id: Optional[UUID], nonce: Optional[str], client_id: str) -> str:
-    """Build a minimal OIDC ID token (HS256 for now)."""
+def _now_utc() -> datetime:
+    """Return current UTC time as tz-naive — matches TIMESTAMP WITHOUT TIME ZONE columns."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _build_id_token(user: User, org_id: Optional[UUID], nonce: Optional[str], client_id: str, request_base_url: str = "") -> str:
+    """Build a minimal OIDC ID token (HS256). Issuer is the IAM service base URL."""
+    now = _now_utc()
+    issuer = request_base_url.rstrip("/") if request_base_url else settings.FRONTEND_URL
     claims: dict = {
-        "iss": settings.FRONTEND_URL,
+        "iss": issuer,
         "sub": str(user.id),
         "aud": client_id,
-        "iat": int(datetime.utcnow().timestamp()),
-        "exp": int((datetime.utcnow() + timedelta(hours=1)).timestamp()),
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=1)).timestamp()),
         "email": user.email,
         "email_verified": user.email_verified if hasattr(user, "email_verified") else False,
         "name": user.display_name or user.username or user.email,
@@ -142,11 +149,16 @@ async def authorize(
     db: AsyncSession = Depends(get_db_session),
 ):
     """
-    Issues an authorization code after verifying the client and user session.
-    The user must be authenticated (Bearer token in Authorization header).
-    In a real deployment the UI would show a consent screen.
+    OAuth 2.0 Authorization Code endpoint.
+
+    Two modes:
+    1. Browser redirect (no Authorization header): validates the client then
+       redirects to the authYantra frontend consent/login page, which will POST
+       the user's token back here after they authenticate.
+    2. API call (Authorization: Bearer <token>): issues the code immediately and
+       redirects to redirect_uri — used by the frontend consent page.
     """
-    # Validate client
+    # Always validate the client first (before any redirect)
     app = await _get_app_by_client_id(db, client_id)
     if not app:
         raise HTTPException(status_code=400, detail="Unknown client_id")
@@ -157,9 +169,26 @@ async def authorize(
     if "authorization_code" not in (app.allowed_grant_types or []):
         raise HTTPException(status_code=400, detail="Grant type not allowed for this client")
 
-    # Authenticate the user
+    # No token → redirect browser to the authYantra consent/login SPA page
     if not authorization:
-        raise HTTPException(status_code=401, detail="User must be authenticated")
+        consent_params = urlencode({
+            k: v for k, v in {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": response_type,
+                "scope": scope,
+                "state": state or "",
+                "code_challenge": code_challenge or "",
+                "code_challenge_method": code_challenge_method or "S256",
+                "nonce": nonce or "",
+            }.items() if v
+        })
+        return RedirectResponse(
+            f"{settings.FRONTEND_URL}/oauth/consent?{consent_params}",
+            status_code=302,
+        )
+
+    # Token present → authenticate and issue code immediately
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Invalid token")
@@ -168,7 +197,6 @@ async def authorize(
     org_id_str = user_info.get("org_id")
     org_id = UUID(org_id_str) if org_id_str else None
 
-    # Generate code
     raw_code = secrets.token_urlsafe(32)
     code_hash = _hash_code(raw_code)
 
@@ -182,7 +210,7 @@ async def authorize(
         code_challenge=code_challenge,
         code_challenge_method=code_challenge_method,
         nonce=nonce,
-        expires_at=datetime.utcnow() + timedelta(seconds=CODE_EXPIRE_SECONDS),
+        expires_at=_now_utc() + timedelta(seconds=CODE_EXPIRE_SECONDS),
     )
     db.add(entry)
     await db.commit()
@@ -190,7 +218,10 @@ async def authorize(
     params = {"code": raw_code}
     if state:
         params["state"] = state
-    return RedirectResponse(f"{redirect_uri}?{urlencode(params)}", status_code=302)
+    redirect_url = f"{redirect_uri}?{urlencode(params)}"
+    # Return JSON so the SPA consent page can navigate without the Vite proxy
+    # swallowing the 302 redirect server-side.
+    return JSONResponse({"redirect_url": redirect_url})
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +281,7 @@ async def token(
             raise HTTPException(status_code=400, detail="Invalid or expired code")
         if auth_code.used_at:
             raise HTTPException(status_code=400, detail="Code already used")
-        if auth_code.expires_at < datetime.utcnow():
+        if auth_code.expires_at < _now_utc():
             raise HTTPException(status_code=400, detail="Code expired")
         if auth_code.redirect_uri != redirect_uri:
             raise HTTPException(status_code=400, detail="redirect_uri mismatch")
@@ -263,7 +294,7 @@ async def token(
                 raise HTTPException(status_code=400, detail="PKCE verification failed")
 
         # Mark code used
-        auth_code.used_at = datetime.utcnow()
+        auth_code.used_at = _now_utc()
 
         # Load user
         user_result = await db.execute(select(User).where(User.id == auth_code.user_id))
@@ -272,7 +303,12 @@ async def token(
             raise HTTPException(status_code=400, detail="User not found or inactive")
 
         roles = await UserService.get_user_roles(db, user.id)
-        access_tok = TokenService.create_access_token(user.id, auth_code.org_id, roles)
+        access_tok = TokenService.create_access_token(
+            user.id,
+            auth_code.org_id,
+            roles,
+            email=user.email,
+        )
         refresh_tok = TokenService.create_refresh_token(user.id, auth_code.org_id)
 
         db.add(RefreshToken(
@@ -285,7 +321,8 @@ async def token(
         scopes = auth_code.scopes or []
         id_token = None
         if "openid" in scopes:
-            id_token = _build_id_token(user, auth_code.org_id, auth_code.nonce, client_id)
+            base_url = str(request.base_url).rstrip("/")
+            id_token = _build_id_token(user, auth_code.org_id, auth_code.nonce, client_id, base_url)
 
         return JSONResponse({
             "access_token": access_tok,
@@ -343,7 +380,7 @@ async def token(
         # Rotate tokens
         rt.is_revoked = True
         roles = await UserService.get_user_roles(db, user_id)
-        new_access = TokenService.create_access_token(user_id, org_id, roles)
+        new_access = TokenService.create_access_token(user_id, org_id, roles, email=user.email)
         new_refresh = TokenService.create_refresh_token(user_id, org_id)
         db.add(RefreshToken(
             user_id=user_id,

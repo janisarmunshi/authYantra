@@ -75,7 +75,7 @@ export function AuditLogsPage() {
   const [actionFilter, setActionFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
 
-  const { data: logs = [], isLoading, isError, refetch } = useQuery({
+  const { data: logs = [], isLoading, isError } = useQuery({
     queryKey: ['audit-logs', orgId, filters],
     queryFn: () => auditApi.list(orgId, filters),
     enabled: !!orgId,

@@ -1,7 +1,7 @@
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
 from pathlib import Path
 from sqlalchemy import text
@@ -10,7 +10,7 @@ from slowapi.errors import RateLimitExceeded
 from config import get_settings
 from middleware import TenantIsolationMiddleware, ErrorHandlerMiddleware
 from routes import auth, health, entra_id, roles, organizations
-from routes import oauth, mfa, admin
+from routes import oauth, mfa, admin, permissions
 from services.rate_limiter import limiter
 from database import async_engine
 from models import Base
@@ -66,6 +66,20 @@ async def _run_safe_migrations(conn):
         "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS refresh_token_lifetime INTEGER DEFAULT 604800",
         "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS is_confidential BOOLEAN DEFAULT TRUE",
         "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS logo_url VARCHAR(500)",
+        "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS slug VARCHAR(255)",
+        "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS description TEXT",
+        # registered_endpoints — application link + new metadata
+        "ALTER TABLE registered_endpoints ADD COLUMN IF NOT EXISTS application_id UUID REFERENCES registered_apps(id) ON DELETE CASCADE",
+        "ALTER TABLE registered_endpoints ADD COLUMN IF NOT EXISTS name VARCHAR(255)",
+        "ALTER TABLE registered_endpoints ADD COLUMN IF NOT EXISTS code VARCHAR(255)",
+        "ALTER TABLE registered_endpoints ADD COLUMN IF NOT EXISTS method VARCHAR(10)",
+        "ALTER TABLE registered_endpoints ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE",
+        # user_organizations — membership enhancements
+        "ALTER TABLE user_organizations ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE NOT NULL",
+        "ALTER TABLE user_organizations ADD COLUMN IF NOT EXISTS invited_by UUID REFERENCES users(id) ON DELETE SET NULL",
+        "ALTER TABLE user_organizations ADD COLUMN IF NOT EXISTS invited_at TIMESTAMP",
+        # org_invites — invite type
+        "ALTER TABLE org_invites ADD COLUMN IF NOT EXISTS invite_type VARCHAR(20) DEFAULT 'membership'",
     ]
     for sql in migrations:
         try:
@@ -110,7 +124,7 @@ app.add_middleware(ErrorHandlerMiddleware)
 # including 5xx error responses from ErrorHandlerMiddleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    allow_origins=settings.CORS_ORIGINS_LIST,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -125,15 +139,34 @@ app.include_router(organizations.router)
 app.include_router(oauth.router)       # OAuth 2.0 / OIDC
 app.include_router(mfa.router)         # MFA management
 app.include_router(admin.router)       # Audit logs
+app.include_router(permissions.router) # Direct endpoint permissions
 
 # ── Static UI ────────────────────────────────────────────────────────────────
+# Registered AFTER all API routers — Route("/{_path:path}") gets Match.FULL but
+# runs last, so all specific API routes registered above still take priority.
+#
+# This approach avoids the Starlette Match.PARTIAL vs Match.FULL ordering bug:
+#   - Mount("/assets") → Match.PARTIAL (overridden by catch-all Route)
+#   - Instead: one Route checks if the path exists as a static file; if yes serve
+#     it, otherwise fall back to index.html (SPA mode).
 _STATIC_DIR = Path(__file__).parent / "static"
 
 if _STATIC_DIR.exists():
-    app.mount("/assets", StaticFiles(directory=_STATIC_DIR / "assets"), name="assets")
-
     @app.get("/{_path:path}", include_in_schema=False)
     async def serve_spa(_path: str = ""):
+        # Resolve the requested path inside the static directory
+        requested = (_STATIC_DIR / _path).resolve()
+        # Security: reject any path that escapes the static directory
+        try:
+            requested.relative_to(_STATIC_DIR.resolve())
+        except ValueError:
+            from fastapi.responses import Response
+            return Response(status_code=403)
+
+        if requested.is_file():
+            return FileResponse(requested)
+
+        # Unknown path → SPA fallback
         return FileResponse(_STATIC_DIR / "index.html")
 
 

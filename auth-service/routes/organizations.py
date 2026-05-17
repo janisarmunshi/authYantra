@@ -1,49 +1,68 @@
-"""Organization, membership, and registered-app management routes"""
+"""Organization, membership, application, endpoint, and SSO management routes."""
 
 import hashlib
 import secrets
 import uuid as _uuid
-from fastapi import APIRouter, HTTPException, Depends, Header, Request
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from sqlalchemy.orm import selectinload
-from uuid import UUID
-from pydantic import BaseModel
 from datetime import datetime, timedelta
-from database import get_db_session
-from models import Organization, RegisteredApp, User, UserOrganization, OrgInvite, RefreshToken
-from schemas import (
-    OrganizationCreate, RegisteredAppCreate,
-    OrgMemberAdd, OrgMemberResponse, OrgInviteCreate, OrgInviteResponse,
-)
-from services.auth_service import AuthService
-from services.user_service import UserService
-from services.token_service import TokenService
-from services.email_service import send_invite_email
-from config import get_settings
+from typing import Optional
+from uuid import UUID
 
-router = APIRouter(tags=["organizations", "apps"])
-settings = get_settings()
-
-INVITE_EXPIRE_HOURS = 72
-
-# Membership roles supported (ordered by privilege)
-MEMBERSHIP_ROLES = ["owner", "admin", "developer", "auditor", "billing", "member"]
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy import select
 
 
 class EntraIdUpdate(BaseModel):
     tenant_id: str
     client_id: str
     client_secret: str
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
+from config import get_settings
+from database import get_db_session
+from models import (
+    ApplicationSSOProvider, IdentityProvider, OrgInvite,
+    Organization, RegisteredApp, RefreshToken, User,
+    UserOrganization,
+)
+from schemas import (
+    ApplicationSSOProviderCreate, ApplicationSSOProviderResponse,
+    ApplicationSSOProviderUpdate,
+    IdentityProviderCreate, IdentityProviderResponse, IdentityProviderUpdate,
+    MembershipUpdateRequest,
+    OrgInviteCreate, OrgInviteResponse,
+    OrgMemberAdd, OrgMemberResponse,
+    OrganizationCreate, OrganizationUpdate,
+    RegisteredAppCreate, RegisteredAppResponse, RegisteredAppUpdate,
+)
+from services.auth_service import AuthService
+from services.audit_service import AuditService
+from services.crypto_service import encrypt_json, decrypt_json, encrypt, decrypt
+from services.email_service import send_invite_email
+from services.token_service import TokenService
+from services.user_service import UserService
+
+router = APIRouter(tags=["organizations", "apps", "sso"])
+settings = get_settings()
+
+INVITE_EXPIRE_HOURS = 72
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
 def _org_dict(org: Organization) -> dict:
     return {
         "id": str(org.id),
         "name": org.name,
+        "slug": org.slug,
+        "description": org.description,
         "entra_id_tenant_id": org.entra_id_tenant_id,
         "entra_id_client_id": org.entra_id_client_id,
         "is_active": org.is_active,
+        "mfa_required": org.mfa_required or False,
         "created_at": org.created_at,
         "updated_at": org.updated_at,
     }
@@ -55,6 +74,8 @@ def _app_dict(app: RegisteredApp) -> dict:
         "organization_id": str(app.organization_id),
         "app_name": app.app_name,
         "app_type": app.app_type,
+        "slug": app.slug,
+        "description": app.description,
         "client_id": app.client_id,
         "api_key": app.api_key,
         "redirect_uris": app.redirect_uris or [],
@@ -69,7 +90,22 @@ def _app_dict(app: RegisteredApp) -> dict:
     }
 
 
-# ── Organizations ─────────────────────────────────────────────────────────────
+def _require_admin(user_info: dict | None) -> str:
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return user_info["user_id"]
+
+
+async def _assert_org_admin(db, user_id: str, org_id: UUID):
+    is_super = await AuthService.is_super_user(db, user_id, None)
+    is_admin = await AuthService.is_org_admin(db, user_id, org_id)
+    if not is_super and not is_admin:
+        raise HTTPException(status_code=403, detail="Organization admin access required")
+
+
+# ===========================================================================
+# Organizations CRUD
+# ===========================================================================
 
 @router.post("/orgs")
 async def create_organization(
@@ -77,30 +113,22 @@ async def create_organization(
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """
-    Create a new organization.
-    Creator becomes owner. Returns new JWT tokens scoped to the new org
-    so the caller never needs a separate switch-org round-trip.
-    """
+    """Create a new org. Creator becomes owner. Returns new JWT tokens."""
     user_info = AuthService.verify_and_get_user(authorization)
-    if not user_info:
-        raise HTTPException(status_code=401, detail="Authentication required")
+    _require_admin(user_info)
 
     try:
         user_id = UUID(user_info["user_id"])
-
         existing_memberships = await UserService.get_user_memberships(db, user_id)
         is_first = len(existing_memberships) == 0
 
         org_id = _uuid.uuid4()
-        org = Organization(id=org_id, name=data.name)
+        slug = data.name.lower().replace(" ", "-")[:50] + "-" + secrets.token_hex(3)
+        org = Organization(id=org_id, name=data.name, slug=slug, description=data.description)
         db.add(org)
 
         membership = UserOrganization(
-            user_id=user_id,
-            org_id=org_id,
-            role="owner",          # Creator is always owner
-            is_default=is_first,
+            user_id=user_id, org_id=org_id, role="owner", is_default=is_first,
         )
         db.add(membership)
 
@@ -109,13 +137,10 @@ async def create_organization(
         if user and is_first:
             user.organization_id = org_id
 
-        # Commit org + membership atomically
         await db.commit()
         await db.refresh(org)
 
-        # Issue new tokens scoped to this org in the same request.
-        # This eliminates the race condition where a subsequent switch-org
-        # call opens a fresh DB connection before the membership is visible.
+        # Issue tokens scoped to this org
         roles = await UserService.get_user_roles(db, user_id)
         access_token = TokenService.create_access_token(user_id, org_id, roles)
         new_refresh = TokenService.create_refresh_token(user_id, org_id)
@@ -124,6 +149,8 @@ async def create_organization(
             token_hash=TokenService.hash_token(new_refresh),
             expires_at=datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
         ))
+        await AuditService.log(db, "org.create", org_id=org_id, user_id=user_id,
+                               resource_type="org", resource_id=str(org_id))
         await db.commit()
 
         return {
@@ -147,18 +174,49 @@ async def get_organization(
 ):
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
-        raise HTTPException(status_code=401, detail="Invalid or missing authorization")
-
+        raise HTTPException(status_code=401, detail="Authentication required")
     is_authorized, error = await AuthService.verify_org_ownership_or_admin(
         db, user_info["user_id"], user_info.get("org_id"), org_id
     )
     if not is_authorized:
         raise HTTPException(status_code=403, detail=error or "Access denied")
+    result = await db.execute(select(Organization).where(Organization.id == org_id))
+    org = result.scalar_one_or_none()
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    return _org_dict(org)
+
+
+@router.patch("/orgs/{org_id}")
+async def update_organization(
+    org_id: UUID,
+    data: OrganizationUpdate,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    user_info = AuthService.verify_and_get_user(authorization)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
 
     result = await db.execute(select(Organization).where(Organization.id == org_id))
     org = result.scalar_one_or_none()
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
+
+    if data.name is not None:
+        org.name = data.name
+    if data.description is not None:
+        org.description = data.description
+    if data.mfa_required is not None:
+        org.mfa_required = data.mfa_required
+    if data.allowed_email_domains is not None:
+        org.allowed_email_domains = data.allowed_email_domains
+
+    await AuditService.log(db, "org.update", org_id=org_id, user_id=UUID(user_info["user_id"]),
+                           resource_type="org", resource_id=str(org_id))
+    await db.commit()
+    await db.refresh(org)
     return _org_dict(org)
 
 
@@ -171,13 +229,8 @@ async def update_entra_id(
 ):
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
-        raise HTTPException(status_code=401, detail="Invalid or missing authorization")
-
-    user_id = user_info["user_id"]
-    is_super = await AuthService.is_super_user(db, user_id, user_info.get("org_id"))
-    is_admin = await AuthService.is_org_admin(db, user_id, org_id)
-    if not is_super and not is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
 
     result = await db.execute(select(Organization).where(Organization.id == org_id))
     org = result.scalar_one_or_none()
@@ -196,7 +249,33 @@ async def update_entra_id(
         raise HTTPException(status_code=400, detail=f"Error updating Entra ID config: {str(e)}")
 
 
-# ── Members ───────────────────────────────────────────────────────────────────
+@router.delete("/orgs/{org_id}")
+async def delete_organization(
+    org_id: UUID,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    user_info = AuthService.verify_and_get_user(authorization)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+
+    result = await db.execute(select(Organization).where(Organization.id == org_id))
+    org = result.scalar_one_or_none()
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    try:
+        await db.delete(org)
+        await db.commit()
+        return {"message": "Organization deleted"}
+    except Exception as e:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=f"Error deleting organization: {str(e)}")
+
+
+# ===========================================================================
+# Members
+# ===========================================================================
 
 @router.get("/orgs/{org_id}/members", response_model=list[OrgMemberResponse])
 async def list_members(
@@ -204,11 +283,9 @@ async def list_members(
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """List all members of an organization. Any member can view."""
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-
     is_authorized, error = await AuthService.verify_org_ownership_or_admin(
         db, user_info["user_id"], user_info.get("org_id"), org_id
     )
@@ -225,8 +302,12 @@ async def list_members(
             user_id=str(m.user_id),
             email=m.user.email,
             username=m.user.username,
+            display_name=m.user.display_name,
             role=m.role,
+            is_active=m.is_active,
             is_default=m.is_default,
+            invited_by=str(m.invited_by) if m.invited_by else None,
+            invited_at=m.invited_at,
             joined_at=m.joined_at,
         )
         for m in result.scalars().all()
@@ -240,26 +321,62 @@ async def add_member(
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Admin directly adds an existing user to the org by email."""
+    """Directly add an existing user to the org (admin only)."""
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
 
-    is_super = await AuthService.is_super_user(db, user_info["user_id"], user_info.get("org_id"))
-    is_admin = await AuthService.is_org_admin(db, user_info["user_id"], org_id)
-    if not is_super and not is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
-
-    user = await UserService.get_user_by_email(db, data.email)
+    user = await UserService.get_user_by_email(db, str(data.email))
     if not user:
-        raise HTTPException(status_code=404, detail="No user found with that email")
+        raise HTTPException(status_code=404, detail="No user found with that email. Use invite to send a signup link.")
 
     is_first = len(await UserService.get_user_memberships(db, user.id)) == 0
-    _, error = await UserService.add_user_to_org(db, user.id, org_id, role=data.role, set_default=is_first)
+    _, error = await UserService.add_user_to_org(
+        db, user.id, org_id, role=data.role, set_default=is_first,
+        invited_by=UUID(user_info["user_id"]), invited_at=datetime.utcnow(),
+    )
     if error:
         raise HTTPException(status_code=400, detail=error)
-
     return {"message": f"{data.email} added to organization", "user_id": str(user.id)}
+
+
+@router.patch("/orgs/{org_id}/members/{user_id}")
+async def update_membership(
+    org_id: UUID,
+    user_id: UUID,
+    data: MembershipUpdateRequest,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Promote/demote or activate/deactivate a membership (admin only)."""
+    user_info = AuthService.verify_and_get_user(authorization)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+
+    result = await db.execute(
+        select(UserOrganization).where(
+            UserOrganization.user_id == user_id,
+            UserOrganization.org_id == org_id,
+        )
+    )
+    membership = result.scalar_one_or_none()
+    if not membership:
+        raise HTTPException(status_code=404, detail="Membership not found")
+
+    if data.role is not None:
+        membership.role = data.role
+    if data.is_active is not None:
+        membership.is_active = data.is_active
+
+    await AuditService.log(
+        db, "org.membership_updated", org_id=org_id, user_id=UUID(user_info["user_id"]),
+        resource_type="user", resource_id=str(user_id),
+        details={"new_role": data.role, "is_active": data.is_active},
+    )
+    await db.commit()
+    return {"message": "Membership updated"}
 
 
 @router.delete("/orgs/{org_id}/members/{user_id}")
@@ -269,11 +386,9 @@ async def remove_member(
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Remove a member. Admins can remove anyone; members can remove themselves."""
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-
     requester_id = user_info["user_id"]
     is_super = await AuthService.is_super_user(db, requester_id, user_info.get("org_id"))
     is_admin = await AuthService.is_org_admin(db, requester_id, org_id)
@@ -286,32 +401,37 @@ async def remove_member(
     return {"message": "Member removed from organization"}
 
 
-# ── Invites ───────────────────────────────────────────────────────────────────
+# ===========================================================================
+# Invites  (supports both existing & new users)
+# ===========================================================================
 
 @router.post("/orgs/{org_id}/invite", response_model=OrgInviteResponse)
 async def invite_member(
     org_id: UUID,
     data: OrgInviteCreate,
+    request: Request,
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Send an invite email to join the organization. Admin only."""
+    """
+    Invite a user by email.
+    - If user exists → membership invite (invite_type='membership')
+    - If user does not exist → signup invite (invite_type='signup')
+    """
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-
-    is_super = await AuthService.is_super_user(db, user_info["user_id"], user_info.get("org_id"))
-    is_admin = await AuthService.is_org_admin(db, user_info["user_id"], org_id)
-    if not is_super and not is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
 
     org_result = await db.execute(select(Organization).where(Organization.id == org_id))
     org = org_result.scalar_one_or_none()
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
 
-    # Reject if already a member
-    existing_user = await UserService.get_user_by_email(db, data.email)
+    email = str(data.email).lower()
+    existing_user = await UserService.get_user_by_email(db, email)
+
+    # Check if already a member
     if existing_user:
         m = await db.execute(
             select(UserOrganization).where(
@@ -320,28 +440,30 @@ async def invite_member(
             )
         )
         if m.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="User is already a member")
+            raise HTTPException(status_code=400, detail="User is already a member of this organization")
 
-    # Invalidate previous pending invites for same email+org
+    # Invalidate previous pending invites
     old = await db.execute(
         select(OrgInvite).where(
             OrgInvite.org_id == org_id,
-            OrgInvite.invited_email == data.email,
+            OrgInvite.invited_email == email,
             OrgInvite.accepted_at.is_(None),
         )
     )
     for old_invite in old.scalars().all():
         old_invite.accepted_at = datetime.utcnow()
 
+    invite_type = "membership" if existing_user else "signup"
     raw_token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
     expires_at = datetime.utcnow() + timedelta(hours=INVITE_EXPIRE_HOURS)
 
     invite = OrgInvite(
         org_id=org_id,
-        invited_email=data.email,
+        invited_email=email,
         token_hash=token_hash,
         role=data.role,
+        invite_type=invite_type,
         invited_by_user_id=UUID(user_info["user_id"]),
         expires_at=expires_at,
     )
@@ -349,23 +471,35 @@ async def invite_member(
     await db.commit()
     await db.refresh(invite)
 
-    from config import get_settings
-    settings = get_settings()
-    invite_link = f"{settings.FRONTEND_URL}/accept-invite?token={raw_token}"
-    await send_invite_email(
-        to_email=data.email,
-        org_name=str(org.name),
-        invite_link=invite_link,
-        role=data.role,
-        expires_hours=INVITE_EXPIRE_HOURS,
+    # Build the appropriate link
+    if invite_type == "signup":
+        invite_link = f"{settings.FRONTEND_URL}/register?invite={raw_token}"
+    else:
+        invite_link = f"{settings.FRONTEND_URL}/accept-invite?token={raw_token}"
+
+    try:
+        await send_invite_email(
+            to_email=email,
+            org_name=org.name,
+            invite_link=invite_link,
+            role=data.role,
+            expires_hours=INVITE_EXPIRE_HOURS,
+        )
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning("Failed to send invite email: %s", e)
+
+    await AuditService.log(
+        db, "org.invite_sent", org_id=org_id, user_id=UUID(user_info["user_id"]),
+        resource_type="org", resource_id=str(org_id),
+        details={"invited_email": email, "invite_type": invite_type, "role": data.role},
     )
+    await db.commit()
 
     return OrgInviteResponse(
-        id=str(invite.id),
-        invited_email=invite.invited_email,
-        role=invite.role,
-        expires_at=invite.expires_at,
-        accepted_at=invite.accepted_at,
+        id=str(invite.id), invited_email=invite.invited_email,
+        role=invite.role, invite_type=invite.invite_type,
+        expires_at=invite.expires_at, accepted_at=invite.accepted_at,
     )
 
 
@@ -375,15 +509,10 @@ async def list_invites(
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """List pending invites for an org. Admin only."""
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-
-    is_super = await AuthService.is_super_user(db, user_info["user_id"], user_info.get("org_id"))
-    is_admin = await AuthService.is_org_admin(db, user_info["user_id"], org_id)
-    if not is_super and not is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
 
     result = await db.execute(
         select(OrgInvite).where(
@@ -394,14 +523,17 @@ async def list_invites(
     )
     return [
         OrgInviteResponse(
-            id=str(i.id), invited_email=i.invited_email,
-            role=i.role, expires_at=i.expires_at, accepted_at=i.accepted_at,
+            id=str(i.id), invited_email=i.invited_email, role=i.role,
+            invite_type=i.invite_type or "membership",
+            expires_at=i.expires_at, accepted_at=i.accepted_at,
         )
         for i in result.scalars().all()
     ]
 
 
-# ── Registered Apps ───────────────────────────────────────────────────────────
+# ===========================================================================
+# Registered Apps
+# ===========================================================================
 
 @router.post("/orgs/{org_id}/apps")
 async def create_app(
@@ -412,22 +544,21 @@ async def create_app(
 ):
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
-        raise HTTPException(status_code=401, detail="Invalid or missing authorization")
-
-    is_super = await AuthService.is_super_user(db, user_info["user_id"], user_info.get("org_id"))
-    is_admin = await AuthService.is_org_admin(db, user_info["user_id"], org_id)
-    if not is_super and not is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
 
     org_result = await db.execute(select(Organization).where(Organization.id == org_id))
     if not org_result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="Organization not found")
 
+    slug = data.slug or (data.app_name.lower().replace(" ", "-")[:50] + "-" + secrets.token_hex(3))
     app = RegisteredApp(
         organization_id=org_id,
         app_name=data.app_name,
         app_type=data.app_type,
-        client_id=f"client_{secrets.token_urlsafe(16)}",
+        slug=slug,
+        description=data.description,
+        client_id=data.client_id or f"client_{secrets.token_urlsafe(16)}",
         api_key=secrets.token_urlsafe(32),
         redirect_uris=data.redirect_uris,
         allowed_scopes=data.allowed_scopes,
@@ -438,6 +569,9 @@ async def create_app(
     try:
         await db.commit()
         await db.refresh(app)
+        await AuditService.log(db, "app.create", org_id=org_id, user_id=UUID(user_info["user_id"]),
+                               resource_type="app", resource_id=str(app.id))
+        await db.commit()
         return _app_dict(app)
     except Exception as e:
         await db.rollback()
@@ -452,35 +586,66 @@ async def list_apps(
 ):
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
-        raise HTTPException(status_code=401, detail="Invalid or missing authorization")
-
+        raise HTTPException(status_code=401, detail="Authentication required")
     is_authorized, error = await AuthService.verify_org_ownership_or_admin(
         db, user_info["user_id"], user_info.get("org_id"), org_id
     )
     if not is_authorized:
         raise HTTPException(status_code=403, detail=error or "Access denied")
-
     result = await db.execute(
         select(RegisteredApp).where(RegisteredApp.organization_id == org_id).order_by(RegisteredApp.created_at)
     )
     return [_app_dict(a) for a in result.scalars().all()]
 
 
-@router.delete("/orgs/{org_id}/apps/{app_id}")
-async def delete_app(
+@router.patch("/orgs/{org_id}/apps/{app_id}")
+async def update_app(
     org_id: UUID,
     app_id: UUID,
+    data: RegisteredAppUpdate,
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
 
-    is_super = await AuthService.is_super_user(db, user_info["user_id"], user_info.get("org_id"))
-    is_admin = await AuthService.is_org_admin(db, user_info["user_id"], org_id)
-    if not is_super and not is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
+    result = await db.execute(
+        select(RegisteredApp).where(RegisteredApp.id == app_id, RegisteredApp.organization_id == org_id)
+    )
+    app = result.scalar_one_or_none()
+    if not app:
+        raise HTTPException(status_code=404, detail="App not found")
+
+    if data.app_name is not None:
+        app.app_name = data.app_name
+    if data.description is not None:
+        app.description = data.description
+    if data.redirect_uris is not None:
+        app.redirect_uris = data.redirect_uris
+    if data.allowed_scopes is not None:
+        app.allowed_scopes = data.allowed_scopes
+    if data.allowed_grant_types is not None:
+        app.allowed_grant_types = data.allowed_grant_types
+    if data.is_active is not None:
+        app.is_active = data.is_active
+
+    await db.commit()
+    await db.refresh(app)
+    return _app_dict(app)
+
+
+@router.delete("/orgs/{org_id}/apps/{app_id}")
+async def delete_app(
+    org_id: UUID, app_id: UUID,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    user_info = AuthService.verify_and_get_user(authorization)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
 
     result = await db.execute(
         select(RegisteredApp).where(RegisteredApp.id == app_id, RegisteredApp.organization_id == org_id)
@@ -493,53 +658,51 @@ async def delete_app(
     return {"message": "App deleted"}
 
 
-@router.delete("/orgs/{org_id}")
-async def delete_organization(
-    org_id: UUID,
+@router.get("/orgs/{org_id}/apps/{app_id}")
+async def get_app(
+    org_id: UUID, app_id: UUID,
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Delete an organization and all its related data. Admin only."""
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-
-    is_super = await AuthService.is_super_user(db, user_info["user_id"], user_info.get("org_id"))
-    is_admin = await AuthService.is_org_admin(db, user_info["user_id"], org_id)
-    if not is_super and not is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
-
-    result = await db.execute(select(Organization).where(Organization.id == org_id))
-    org = result.scalar_one_or_none()
-    if not org:
-        raise HTTPException(status_code=404, detail="Organization not found")
-
-    try:
-        await db.delete(org)
-        await db.commit()
-        return {"message": "Organization deleted"}
-    except Exception as e:
-        await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error deleting organization: {str(e)}")
-
-
-@router.get("/orgs/{org_id}/apps/{app_id}")
-async def get_app(
-    org_id: UUID,
-    app_id: UUID,
-    authorization: str = Header(...),
-    db: AsyncSession = Depends(get_db_session),
-):
-    user_info = AuthService.verify_and_get_user(authorization)
-    if not user_info:
-        raise HTTPException(status_code=401, detail="Invalid or missing authorization")
-
     is_authorized, error = await AuthService.verify_org_ownership_or_admin(
         db, user_info["user_id"], user_info.get("org_id"), org_id
     )
     if not is_authorized:
         raise HTTPException(status_code=403, detail=error or "Access denied")
+    result = await db.execute(
+        select(RegisteredApp).where(RegisteredApp.id == app_id, RegisteredApp.organization_id == org_id)
+    )
+    app = result.scalar_one_or_none()
+    if not app:
+        raise HTTPException(status_code=404, detail="App not found")
+    return _app_dict(app)
 
+
+# ===========================================================================
+# Application SSO Providers
+# ===========================================================================
+
+def _sso_response(sso: ApplicationSSOProvider) -> ApplicationSSOProviderResponse:
+    return ApplicationSSOProviderResponse(
+        id=sso.id,
+        application_id=sso.application_id,
+        provider=sso.provider,
+        display_name=sso.display_name,
+        redirect_uri=sso.redirect_uri,
+        scopes=sso.scopes or [],
+        is_active=sso.is_active,
+        created_at=sso.created_at,
+        updated_at=sso.updated_at,
+        has_client_id=bool(sso.client_id_encrypted),
+        has_client_secret=bool(sso.client_secret_encrypted),
+        has_tenant_id=bool(sso.tenant_id_encrypted),
+    )
+
+
+async def _get_app_or_403(db, app_id: UUID, org_id: UUID) -> RegisteredApp:
     result = await db.execute(
         select(RegisteredApp).where(
             RegisteredApp.id == app_id,
@@ -548,34 +711,149 @@ async def get_app(
     )
     app = result.scalar_one_or_none()
     if not app:
-        raise HTTPException(status_code=404, detail="App not found")
-    return _app_dict(app)
+        raise HTTPException(status_code=404, detail="App not found in this organization")
+    return app
 
 
-# ── Identity Providers ────────────────────────────────────────────────────────
+@router.get("/orgs/{org_id}/apps/{app_id}/sso", response_model=list[ApplicationSSOProviderResponse])
+async def list_sso_providers(
+    org_id: UUID, app_id: UUID,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    user_info = AuthService.verify_and_get_user(authorization)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+    await _get_app_or_403(db, app_id, org_id)
 
-from models import IdentityProvider
-from schemas import IdentityProviderCreate, IdentityProviderUpdate, IdentityProviderResponse
-from services.crypto_service import encrypt_json, decrypt_json
+    result = await db.execute(
+        select(ApplicationSSOProvider).where(ApplicationSSOProvider.application_id == app_id)
+    )
+    return [_sso_response(s) for s in result.scalars().all()]
 
 
-def _idp_dict(idp: IdentityProvider) -> dict:
+@router.post("/orgs/{org_id}/apps/{app_id}/sso", response_model=ApplicationSSOProviderResponse)
+async def create_sso_provider(
+    org_id: UUID, app_id: UUID,
+    data: ApplicationSSOProviderCreate,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    user_info = AuthService.verify_and_get_user(authorization)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+    await _get_app_or_403(db, app_id, org_id)
+
+    sso = ApplicationSSOProvider(
+        application_id=app_id,
+        provider=data.provider,
+        display_name=data.display_name,
+        client_id_encrypted=encrypt(data.client_id),
+        client_secret_encrypted=encrypt(data.client_secret),
+        tenant_id_encrypted=encrypt(data.tenant_id) if data.tenant_id else None,
+        redirect_uri=data.redirect_uri,
+        scopes=data.scopes,
+        extra_config=data.extra_config,
+    )
+    db.add(sso)
+    try:
+        await db.commit()
+        await db.refresh(sso)
+        return _sso_response(sso)
+    except Exception as e:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=f"Error creating SSO provider: {str(e)}")
+
+
+@router.patch("/orgs/{org_id}/apps/{app_id}/sso/{sso_id}", response_model=ApplicationSSOProviderResponse)
+async def update_sso_provider(
+    org_id: UUID, app_id: UUID, sso_id: UUID,
+    data: ApplicationSSOProviderUpdate,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    user_info = AuthService.verify_and_get_user(authorization)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+
+    result = await db.execute(
+        select(ApplicationSSOProvider).where(
+            ApplicationSSOProvider.id == sso_id,
+            ApplicationSSOProvider.application_id == app_id,
+        )
+    )
+    sso = result.scalar_one_or_none()
+    if not sso:
+        raise HTTPException(status_code=404, detail="SSO provider not found")
+
+    if data.display_name is not None:
+        sso.display_name = data.display_name
+    if data.client_id is not None:
+        sso.client_id_encrypted = encrypt(data.client_id)
+    if data.client_secret is not None:
+        sso.client_secret_encrypted = encrypt(data.client_secret)
+    if data.tenant_id is not None:
+        sso.tenant_id_encrypted = encrypt(data.tenant_id)
+    if data.redirect_uri is not None:
+        sso.redirect_uri = data.redirect_uri
+    if data.scopes is not None:
+        sso.scopes = data.scopes
+    if data.extra_config is not None:
+        sso.extra_config = data.extra_config
+    if data.is_active is not None:
+        sso.is_active = data.is_active
+
+    await db.commit()
+    await db.refresh(sso)
+    return _sso_response(sso)
+
+
+@router.delete("/orgs/{org_id}/apps/{app_id}/sso/{sso_id}")
+async def delete_sso_provider(
+    org_id: UUID, app_id: UUID, sso_id: UUID,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    user_info = AuthService.verify_and_get_user(authorization)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+
+    result = await db.execute(
+        select(ApplicationSSOProvider).where(
+            ApplicationSSOProvider.id == sso_id,
+            ApplicationSSOProvider.application_id == app_id,
+        )
+    )
+    sso = result.scalar_one_or_none()
+    if not sso:
+        raise HTTPException(status_code=404, detail="SSO provider not found")
+    await db.delete(sso)
+    await db.commit()
+    return {"message": "SSO provider deleted"}
+
+
+# ===========================================================================
+# Legacy org-level Identity Providers
+# ===========================================================================
+
+from models import IdentityProvider as IdP  # noqa
+
+
+def _idp_dict(idp: IdP) -> dict:
     return IdentityProviderResponse(
-        id=str(idp.id),
-        name=idp.name,
-        type=idp.type,
-        is_active=idp.is_active,
-        auto_provision=idp.auto_provision,
-        default_role=idp.default_role,
-        created_at=idp.created_at,
-        updated_at=idp.updated_at,
+        id=str(idp.id), name=idp.name, type=idp.type, is_active=idp.is_active,
+        auto_provision=idp.auto_provision, default_role=idp.default_role,
+        created_at=idp.created_at, updated_at=idp.updated_at,
     ).model_dump()
 
 
 @router.get("/orgs/{org_id}/idps", response_model=list[IdentityProviderResponse])
 async def list_identity_providers(
-    org_id: UUID,
-    authorization: str = Header(...),
+    org_id: UUID, authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
     user_info = AuthService.verify_and_get_user(authorization)
@@ -586,36 +864,25 @@ async def list_identity_providers(
     )
     if not is_authorized:
         raise HTTPException(status_code=403, detail=error or "Access denied")
-
-    result = await db.execute(
-        select(IdentityProvider).where(IdentityProvider.organization_id == org_id)
-    )
+    result = await db.execute(select(IdP).where(IdP.organization_id == org_id))
     return [_idp_dict(idp) for idp in result.scalars().all()]
 
 
 @router.post("/orgs/{org_id}/idps", response_model=IdentityProviderResponse)
 async def create_identity_provider(
-    org_id: UUID,
-    data: IdentityProviderCreate,
+    org_id: UUID, data: IdentityProviderCreate,
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-    is_super = await AuthService.is_super_user(db, user_info["user_id"], user_info.get("org_id"))
-    is_admin = await AuthService.is_org_admin(db, user_info["user_id"], org_id)
-    if not is_super and not is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
-
-    idp = IdentityProvider(
-        organization_id=org_id,
-        name=data.name,
-        type=data.type,
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+    idp = IdP(
+        organization_id=org_id, name=data.name, type=data.type,
         config_encrypted=encrypt_json(data.config) if data.config else None,
         attribute_mapping=data.attribute_mapping,
-        auto_provision=data.auto_provision,
-        default_role=data.default_role,
+        auto_provision=data.auto_provision, default_role=data.default_role,
     )
     db.add(idp)
     await db.commit()
@@ -625,27 +892,18 @@ async def create_identity_provider(
 
 @router.patch("/orgs/{org_id}/idps/{idp_id}", response_model=IdentityProviderResponse)
 async def update_identity_provider(
-    org_id: UUID,
-    idp_id: UUID,
-    data: IdentityProviderUpdate,
+    org_id: UUID, idp_id: UUID, data: IdentityProviderUpdate,
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-    is_super = await AuthService.is_super_user(db, user_info["user_id"], user_info.get("org_id"))
-    is_admin = await AuthService.is_org_admin(db, user_info["user_id"], org_id)
-    if not is_super and not is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
-
-    result = await db.execute(
-        select(IdentityProvider).where(IdentityProvider.id == idp_id, IdentityProvider.organization_id == org_id)
-    )
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+    result = await db.execute(select(IdP).where(IdP.id == idp_id, IdP.organization_id == org_id))
     idp = result.scalar_one_or_none()
     if not idp:
         raise HTTPException(status_code=404, detail="Identity provider not found")
-
     if data.name is not None:
         idp.name = data.name
     if data.config is not None:
@@ -658,7 +916,6 @@ async def update_identity_provider(
         idp.default_role = data.default_role
     if data.is_active is not None:
         idp.is_active = data.is_active
-
     await db.commit()
     await db.refresh(idp)
     return _idp_dict(idp)
@@ -666,26 +923,20 @@ async def update_identity_provider(
 
 @router.delete("/orgs/{org_id}/idps/{idp_id}")
 async def delete_identity_provider(
-    org_id: UUID,
-    idp_id: UUID,
+    org_id: UUID, idp_id: UUID,
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-    is_super = await AuthService.is_super_user(db, user_info["user_id"], user_info.get("org_id"))
-    is_admin = await AuthService.is_org_admin(db, user_info["user_id"], org_id)
-    if not is_super and not is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
-
-    result = await db.execute(
-        select(IdentityProvider).where(IdentityProvider.id == idp_id, IdentityProvider.organization_id == org_id)
-    )
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+    result = await db.execute(select(IdP).where(IdP.id == idp_id, IdP.organization_id == org_id))
     idp = result.scalar_one_or_none()
     if not idp:
         raise HTTPException(status_code=404, detail="Identity provider not found")
-
     await db.delete(idp)
     await db.commit()
     return {"message": "Identity provider deleted"}
+
+

@@ -1,16 +1,17 @@
 import hashlib
 import secrets
 from datetime import datetime, timedelta
+from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Header, Request
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from config import get_settings
 from database import get_db_session
 from models import (
-    Organization, OrgInvite, PasswordResetToken, RefreshToken,
+    OrgInvite, PasswordResetToken, RefreshToken,
     User, UserOrganization,
 )
 from schemas import (
@@ -32,7 +33,6 @@ router = APIRouter(prefix="/auth", tags=["authentication"])
 
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_MINUTES = 15
-# Short-lived token used during MFA challenge (not a full access token)
 MFA_CHALLENGE_EXPIRE_MINUTES = 5
 
 
@@ -49,6 +49,7 @@ def _org_summaries(memberships) -> list[OrgSummary]:
             is_default=m.is_default,
         )
         for m in memberships
+        if m.is_active  # only show active memberships
     ]
 
 
@@ -66,10 +67,6 @@ async def _issue_tokens(db: AsyncSession, user: User, org_id) -> tuple[str, str]
 
 
 def _make_mfa_challenge_token(user_id: UUID, org_id) -> str:
-    """
-    A short-lived token that proves the user passed password check but
-    hasn't completed MFA yet. Reuses the JWT infrastructure with type='mfa_challenge'.
-    """
     return TokenService._create_token(
         data={
             "sub": str(user_id),
@@ -89,9 +86,14 @@ def _make_mfa_challenge_token(user_id: UUID, org_id) -> str:
 async def register(
     request: Request,
     user_data: UserRegister,
+    invite_token: Optional[str] = Query(default=None, description="Invite token to auto-join an org"),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Register a new user. No org affiliation at signup."""
+    """
+    Register a new user.
+    If invite_token is provided (from email link), the user is automatically
+    added to the inviting organization after registration.
+    """
     user, error = await UserService.register_user(
         db=db,
         email=user_data.email,
@@ -100,6 +102,41 @@ async def register(
     )
     if error:
         raise HTTPException(status_code=400, detail=error)
+
+    # If invite token provided, auto-accept the org invite
+    if invite_token or user_data.invite_token:
+        token = invite_token or user_data.invite_token
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        result = await db.execute(
+            select(OrgInvite).where(
+                OrgInvite.token_hash == token_hash,
+                OrgInvite.accepted_at.is_(None),
+                OrgInvite.invite_type == "signup",
+            )
+        )
+        invite = result.scalar_one_or_none()
+        if invite and invite.expires_at > datetime.utcnow():
+            if invite.invited_email.lower() == user_data.email.lower():
+                _, err = await UserService.add_user_to_org(
+                    db, user.id, invite.org_id,
+                    role=invite.role,
+                    set_default=True,
+                    invited_by=invite.invited_by_user_id,
+                    invited_at=invite.created_at,
+                )
+                if not err:
+                    invite.accepted_at = datetime.utcnow()
+                    await db.commit()
+
+    await AuditService.log(
+        db, "user.register",
+        user_id=user.id,
+        resource_type="user",
+        resource_id=str(user.id),
+        ip_address=request.client.host if request.client else None,
+    )
+    await db.commit()
+
     return {"message": "User registered successfully", "user_id": str(user.id)}
 
 
@@ -116,12 +153,7 @@ async def login(
 ):
     """
     Login with email + password (+ optional MFA code).
-
-    Lockout: after 5 consecutive failures the account is locked for 15 min.
-    MFA: if mfa_enabled=True and no mfa_code provided, returns mfa_required=True
-         plus a short-lived mfa_token; client posts that token to /auth/mfa-challenge.
-    Auto-org: if the user has no memberships, a default organization is created
-              automatically and tokens are issued for it.
+    NO auto-org creation — user must explicitly create or join an org.
     """
     ip = request.client.host if request.client else None
     ua = request.headers.get("User-Agent")
@@ -131,26 +163,26 @@ async def login(
     )
 
     if error or not user:
-        # Increment failed attempts for known accounts
-        locked_user = await db.execute(
+        locked_result = await db.execute(
             select(User).where(User.email == str(credentials.email).lower())
         )
-        found = locked_user.scalar_one_or_none()
+        found = locked_result.scalar_one_or_none()
         if found:
             found.failed_login_attempts = (found.failed_login_attempts or 0) + 1
             if found.failed_login_attempts >= MAX_FAILED_ATTEMPTS:
                 found.is_locked = True
                 found.locked_until = datetime.utcnow() + timedelta(minutes=LOCKOUT_MINUTES)
             await AuditService.log(
-                db, "user.login",
-                status="failure",
-                user_id=found.id,
-                ip_address=ip,
-                user_agent=ua,
+                db, "user.login", status="failure",
+                user_id=found.id, ip_address=ip, user_agent=ua,
                 details={"reason": error},
             )
             await db.commit()
         raise HTTPException(status_code=401, detail=error or "Invalid credentials")
+
+    # Check account active
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Account is deactivated. Contact an administrator.")
 
     # Check lockout
     if user.is_locked:
@@ -160,71 +192,52 @@ async def login(
                 status_code=423,
                 detail=f"Account locked. Try again in {wait} minute(s).",
             )
-        # Lockout expired — clear it
         user.is_locked = False
         user.locked_until = None
 
-    # Reset failed attempts on success
     user.failed_login_attempts = 0
     user.last_login_at = datetime.utcnow()
 
+    # Only show active memberships
     memberships = await UserService.get_user_memberships(db, user.id)
+    active_memberships = [m for m in memberships if m.is_active]
 
-    # ── Auto-create default org on very first login ───────────────────
-    if not memberships:
-        import uuid as _uuid
-        org_id = _uuid.uuid4()
-        org = Organization(id=org_id, name=f"{user.email.split('@')[0]}'s Organization")
-        db.add(org)
-        membership = UserOrganization(
-            user_id=user.id, org_id=org_id, role="owner", is_default=True
-        )
-        db.add(membership)
-        user.organization_id = org_id
-        await db.commit()
-        memberships = await UserService.get_user_memberships(db, user.id)
-
-    # Resolve active org
+    # Resolve active org — NO auto-creation
     active_org_id = None
     needs_selection = False
 
-    if len(memberships) == 1:
-        active_org_id = memberships[0].org_id
-        if not memberships[0].is_default:
-            memberships[0].is_default = True
+    if len(active_memberships) == 1:
+        active_org_id = active_memberships[0].org_id
+        if not active_memberships[0].is_default:
+            active_memberships[0].is_default = True
             user.organization_id = active_org_id
             await db.commit()
-    else:
-        default = next((m for m in memberships if m.is_default), None)
+    elif len(active_memberships) > 1:
+        default = next((m for m in active_memberships if m.is_default), None)
         if default:
             active_org_id = default.org_id
         else:
             needs_selection = True
+    # else: no orgs yet — user needs to create one
 
-    # ── MFA challenge ─────────────────────────────────────────────────
+    # MFA challenge
     if user.mfa_enabled:
         if not credentials.mfa_code:
-            # Return a challenge token; client must call /auth/mfa-challenge
             mfa_token = _make_mfa_challenge_token(user.id, active_org_id)
             await AuditService.log(db, "user.mfa_challenge_issued", user_id=user.id, ip_address=ip)
             await db.commit()
             return LoginResponse(
-                access_token="",
-                refresh_token="",
-                expires_in=0,
+                access_token="", refresh_token="", expires_in=0,
                 org_id=str(active_org_id) if active_org_id else None,
                 needs_org_selection=needs_selection,
-                organizations=_org_summaries(memberships) if needs_selection else [],
-                mfa_required=True,
-                mfa_token=mfa_token,
+                organizations=_org_summaries(active_memberships) if needs_selection else [],
+                mfa_required=True, mfa_token=mfa_token,
             )
-        # MFA code provided inline — verify it
         mfa_ok = await MfaService.verify_totp_code(db, user.id, credentials.mfa_code)
         if not mfa_ok:
             await AuditService.log(
-                db, "user.login", status="failure",
-                user_id=user.id, ip_address=ip, user_agent=ua,
-                details={"reason": "invalid_mfa_code"},
+                db, "user.login", status="failure", user_id=user.id,
+                ip_address=ip, user_agent=ua, details={"reason": "invalid_mfa_code"},
             )
             await db.commit()
             raise HTTPException(status_code=401, detail="Invalid MFA code")
@@ -243,12 +256,12 @@ async def login(
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         org_id=str(active_org_id) if active_org_id else None,
         needs_org_selection=needs_selection,
-        organizations=_org_summaries(memberships) if needs_selection else [],
+        organizations=_org_summaries(active_memberships) if needs_selection else [],
     )
 
 
 # ---------------------------------------------------------------------------
-# MFA Challenge (second step)
+# MFA Challenge
 # ---------------------------------------------------------------------------
 
 @router.post("/mfa-challenge", response_model=LoginResponse)
@@ -258,10 +271,6 @@ async def mfa_challenge(
     code: str,
     db: AsyncSession = Depends(get_db_session),
 ):
-    """
-    Complete an MFA challenge issued during login.
-    Accepts mfa_token + TOTP/backup code, returns full tokens.
-    """
     ip = request.client.host if request.client else None
     ua = request.headers.get("User-Agent")
 
@@ -277,8 +286,7 @@ async def mfa_challenge(
     if not mfa_ok:
         await AuditService.log(
             db, "user.login", status="failure", user_id=user_id,
-            ip_address=ip, user_agent=ua,
-            details={"reason": "invalid_mfa_code"},
+            ip_address=ip, user_agent=ua, details={"reason": "invalid_mfa_code"},
         )
         await db.commit()
         raise HTTPException(status_code=401, detail="Invalid MFA code")
@@ -289,22 +297,18 @@ async def mfa_challenge(
         raise HTTPException(status_code=404, detail="User not found")
 
     access_token, refresh_token = await _issue_tokens(db, user, org_id)
-    await AuditService.log(
-        db, "user.login", user_id=user_id, org_id=org_id,
-        ip_address=ip, user_agent=ua,
-    )
+    await AuditService.log(db, "user.login", user_id=user_id, org_id=org_id, ip_address=ip)
     await db.commit()
 
     return LoginResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
+        access_token=access_token, refresh_token=refresh_token,
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         org_id=str(org_id) if org_id else None,
     )
 
 
 # ---------------------------------------------------------------------------
-# My orgs
+# My orgs / Switch / Default
 # ---------------------------------------------------------------------------
 
 @router.get("/my-orgs", response_model=list[OrgSummary])
@@ -320,10 +324,6 @@ async def my_orgs(
     memberships = await UserService.get_user_memberships(db, UUID(user_info["sub"]))
     return _org_summaries(memberships)
 
-
-# ---------------------------------------------------------------------------
-# Switch org
-# ---------------------------------------------------------------------------
 
 @router.post("/switch-org/{org_id}", response_model=TokenResponse)
 async def switch_org(
@@ -342,10 +342,11 @@ async def switch_org(
         select(UserOrganization).where(
             UserOrganization.user_id == user_id,
             UserOrganization.org_id == org_id,
+            UserOrganization.is_active == True,
         )
     )
     if not m.scalar_one_or_none():
-        raise HTTPException(status_code=403, detail="You are not a member of this organization")
+        raise HTTPException(status_code=403, detail="You are not an active member of this organization")
 
     user = await UserService.get_user_by_id(db, user_id)
     if not user:
@@ -353,15 +354,10 @@ async def switch_org(
 
     access_token, refresh_token = await _issue_tokens(db, user, org_id)
     return TokenResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
+        access_token=access_token, refresh_token=refresh_token,
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
 
-
-# ---------------------------------------------------------------------------
-# Default org
-# ---------------------------------------------------------------------------
 
 @router.patch("/default-org/{org_id}")
 async def set_default_org(
@@ -410,6 +406,8 @@ async def accept_invite(
         raise HTTPException(status_code=400, detail="Invalid or already-used invite token")
     if invite.expires_at < datetime.utcnow():
         raise HTTPException(status_code=400, detail="Invite has expired")
+    if invite.invite_type == "signup":
+        raise HTTPException(status_code=400, detail="This invite requires account registration first.")
 
     user_id = UUID(payload["sub"])
     user_result = await db.execute(select(User).where(User.id == user_id))
@@ -419,25 +417,23 @@ async def accept_invite(
 
     is_first = len(await UserService.get_user_memberships(db, user_id)) == 0
     _, error = await UserService.add_user_to_org(
-        db, user_id, invite.org_id, role=invite.role, set_default=is_first
+        db, user_id, invite.org_id, role=invite.role, set_default=is_first,
+        invited_by=invite.invited_by_user_id, invited_at=invite.created_at,
     )
     if error:
         raise HTTPException(status_code=400, detail=error)
 
     invite.accepted_at = datetime.utcnow()
     await AuditService.log(
-        db, "org.invite_accepted",
-        user_id=user_id,
-        org_id=invite.org_id,
-        resource_type="org",
-        resource_id=str(invite.org_id),
+        db, "org.invite_accepted", user_id=user_id, org_id=invite.org_id,
+        resource_type="org", resource_id=str(invite.org_id),
     )
     await db.commit()
     return {"message": "You have joined the organization", "org_id": str(invite.org_id)}
 
 
 # ---------------------------------------------------------------------------
-# Token refresh / verify / revoke
+# Token operations
 # ---------------------------------------------------------------------------
 
 @router.post("/token/refresh", response_model=TokenResponse)
@@ -454,8 +450,8 @@ async def refresh_token(
     org_id = UUID(org_id_raw) if org_id_raw else None
 
     user = await UserService.get_user_by_id(db, user_id)
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="User not found or deactivated")
 
     token_hash = TokenService.hash_token(token_data.refresh_token)
     result = await db.execute(
@@ -481,8 +477,7 @@ async def refresh_token(
     await db.commit()
 
     return TokenResponse(
-        access_token=new_access,
-        refresh_token=new_refresh,
+        access_token=new_access, refresh_token=new_refresh,
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
 
@@ -537,28 +532,35 @@ async def get_current_user(
     return user
 
 
-@router.delete("/me")
-async def delete_account(
+@router.patch("/me/deactivate")
+async def deactivate_account(
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
+    """Deactivate the current user's account (soft delete). Sets is_active=False."""
     token = TokenService.get_token_from_header(authorization)
     if not token:
         raise HTTPException(status_code=401, detail="Invalid authorization header")
     payload = TokenService.verify_access_token(token)
     if not payload:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+
     user_id = UUID(payload.get("sub"))
     user = await UserService.get_user_by_id(db, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    try:
-        await db.delete(user)
-        await db.commit()
-        return {"message": "Account deleted successfully"}
-    except Exception as e:
-        await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error deleting account: {str(e)}")
+
+    user.is_active = False
+    # Revoke all refresh tokens
+    tokens_result = await db.execute(
+        select(RefreshToken).where(RefreshToken.user_id == user_id, RefreshToken.is_revoked == False)
+    )
+    for t in tokens_result.scalars().all():
+        t.is_revoked = True
+
+    await AuditService.log(db, "user.deactivated", user_id=user_id, resource_type="user", resource_id=str(user_id))
+    await db.commit()
+    return {"message": "Account deactivated. You have been signed out of all sessions."}
 
 
 @router.post("/change-password")
@@ -669,3 +671,5 @@ async def reset_password(
         raise HTTPException(status_code=400, detail=error or "Failed to reset password.")
     await db.commit()
     return {"message": "Password reset successfully. You can now log in with your new password."}
+
+

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -65,7 +65,14 @@ function OrgSelector({
 export function LoginPage() {
   const { login, completeOrgSelection, setPendingOrgs } = useAuth()
   const navigate = useNavigate()
-  const [tab, setTab] = useState<'login' | 'register'>('login')
+  const [searchParams] = useSearchParams()
+  // If opened from an invite signup link, pre-fill register tab and carry token
+  const inviteToken = searchParams.get('invite') ?? undefined
+  const [tab, setTab] = useState<'login' | 'register'>(inviteToken ? 'register' : 'login')
+  const [mfaState, setMfaState] = useState<{ token: string; orgId: string | null } | null>(null)
+  const [mfaCode, setMfaCode] = useState('')
+  const [mfaError, setMfaError] = useState<string | null>(null)
+  const [mfaLoading, setMfaLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
   const [selectingOrg, setSelectingOrg] = useState(false)
@@ -80,8 +87,13 @@ export function LoginPage() {
     try {
       const resp = await authApi.login(data)
 
+      // MFA required — show challenge input
+      if (resp.mfa_required && resp.mfa_token) {
+        setMfaState({ token: resp.mfa_token, orgId: resp.org_id })
+        return
+      }
+
       if (resp.needs_org_selection) {
-        // Store partial tokens and show org picker
         setPendingTokens({ access: resp.access_token, refresh: resp.refresh_token })
         setPendingOrgsLocal(resp.organizations)
         setPendingOrgs(resp.organizations)
@@ -98,6 +110,31 @@ export function LoginPage() {
         Array.isArray(detail) ? ((detail as Array<{ msg?: string }>)[0]?.msg ?? 'Login failed.') :
         'Login failed. Please check your credentials.'
       )
+    }
+  }
+
+  const onMfaSubmit = async () => {
+    if (!mfaState) return
+    setMfaLoading(true)
+    setMfaError(null)
+    try {
+      const resp = await authApi.login({
+        email: loginForm.getValues('email'),
+        password: loginForm.getValues('password'),
+        mfa_code: mfaCode,
+      })
+      if (resp.mfa_required) {
+        setMfaError('Invalid MFA code. Please try again.')
+        return
+      }
+      login(resp.access_token, resp.refresh_token)
+      navigate('/')
+    } catch (err: unknown) {
+      const e = err as { response?: { data?: { detail?: unknown } } }
+      const d = e?.response?.data?.detail
+      setMfaError(typeof d === 'string' ? d : 'Invalid MFA code')
+    } finally {
+      setMfaLoading(false)
     }
   }
 
@@ -125,8 +162,10 @@ export function LoginPage() {
     setError(null)
     setSuccess(null)
     try {
-      await authApi.register(data)
-      setSuccess('Account created! You can now sign in.')
+      await authApi.register({ ...data, invite_token: inviteToken })
+      setSuccess(inviteToken
+        ? 'Account created and you have joined the organization! You can now sign in.'
+        : 'Account created! You can now sign in.')
       setTab('login')
       loginForm.setValue('email', data.email)
     } catch (err: unknown) {
@@ -149,7 +188,35 @@ export function LoginPage() {
         </div>
 
         <div className="bg-white rounded-2xl shadow-2xl p-8">
-          {pendingOrgs ? (
+          {mfaState ? (
+            <>
+              <h2 className="text-lg font-semibold text-slate-800 mb-2">Two-Factor Authentication</h2>
+              <p className="text-sm text-slate-500 mb-5">Enter the 6-digit code from your authenticator app.</p>
+              {mfaError && (
+                <div className="flex items-start gap-2 p-3 mb-4 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm">
+                  <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />{mfaError}
+                </div>
+              )}
+              <input
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value)}
+                placeholder="000000"
+                maxLength={8}
+                className="w-full px-3 py-3 border border-slate-300 rounded-lg text-center text-2xl font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500 mb-4"
+              />
+              <button
+                onClick={onMfaSubmit}
+                disabled={mfaLoading || mfaCode.length < 6}
+                className="w-full flex items-center justify-center gap-2 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg text-sm"
+              >
+                {mfaLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+                Verify
+              </button>
+              <button onClick={() => setMfaState(null)} className="w-full mt-2 text-sm text-slate-400 hover:text-slate-600">
+                ← Back to login
+              </button>
+            </>
+          ) : pendingOrgs ? (
             <>
               <h2 className="text-lg font-semibold text-slate-800 mb-2">Select Organization</h2>
               {error && (

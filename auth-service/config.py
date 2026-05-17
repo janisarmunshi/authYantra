@@ -1,75 +1,80 @@
-import os
 from functools import lru_cache
-from datetime import timedelta
 from urllib.parse import quote_plus
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Application configuration settings"""
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
-    # App settings
-    APP_NAME: str = "Auth Service"
+    # ── Application ────────────────────────────────────────────────────────────
+    APP_NAME: str = "authYantra"
     APP_VERSION: str = "1.0.0"
-    DEBUG: bool = os.getenv("DEBUG", "False").lower() == "true"
-    ENV: str = os.getenv("ENV", "development")
+    DEBUG: bool = False
+    ENV: str = "development"
 
-    # Database
-    POSTGRES_HOST: str = os.getenv("POSTGRES_HOST", "localhost")
-    POSTGRES_PORT: int = int(os.getenv("POSTGRES_PORT", "5432"))
-    POSTGRES_USER: str = os.getenv("POSTGRES_USER", "postgres")
-    POSTGRES_PASSWORD: str = os.getenv("POSTGRES_PASSWORD", "postgres")
-    POSTGRES_DB: str = os.getenv("POSTGRES_DB", "authYantra")
+    # ── Database ───────────────────────────────────────────────────────────────
+    POSTGRES_HOST: str = "localhost"
+    POSTGRES_PORT: int = 5432
+    POSTGRES_USER: str = "postgres"
+    POSTGRES_PASSWORD: str = "postgres"
+    POSTGRES_DB: str = "authYantra"
 
     @property
     def DATABASE_URL(self) -> str:
-        return f"postgresql+asyncpg://{self.POSTGRES_USER}:{quote_plus(self.POSTGRES_PASSWORD)}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        return (
+            f"postgresql+asyncpg://{self.POSTGRES_USER}:{quote_plus(self.POSTGRES_PASSWORD)}"
+            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        )
 
-    # JWT settings
-    JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY", "change-me-in-production-with-secure-key-32-chars-min")
+    # ── JWT ────────────────────────────────────────────────────────────────────
+    JWT_SECRET_KEY: str = "change-me-in-production-must-be-at-least-32-chars"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
-    # Encryption
-    ENCRYPTION_KEY: str = os.getenv("ENCRYPTION_KEY", "change-me-in-production-32-chars-key")
+    # ── Encryption (Fernet — field-level secrets) ──────────────────────────────
+    ENCRYPTION_KEY: str = "change-me-in-production-32-chars-key"
 
-    # Rate limiting
+    # ── Rate Limiting ──────────────────────────────────────────────────────────
     RATE_LIMIT_REQUESTS: int = 100
-    RATE_LIMIT_PERIOD: int = 60  # seconds
-    LOGIN_RATE_LIMIT: int = 5  # attempts per minute
+    RATE_LIMIT_PERIOD: int = 60
+    LOGIN_RATE_LIMIT: int = 5
 
-    # Microsoft Entra ID
-    ENTRA_ID_TENANT_ID: str = os.getenv("ENTRA_ID_TENANT_ID", "")
-    ENTRA_ID_CLIENT_ID: str = os.getenv("ENTRA_ID_CLIENT_ID", "")
-    ENTRA_ID_CLIENT_SECRET: str = os.getenv("ENTRA_ID_CLIENT_SECRET", "")
+    # ── Microsoft Entra ID ────────────────────────────────────────────────────
+    ENTRA_ID_TENANT_ID: str = ""
+    ENTRA_ID_CLIENT_ID: str = ""
+    ENTRA_ID_CLIENT_SECRET: str = ""
     ENTRA_ID_AUTHORITY: str = "https://login.microsoftonline.com"
 
-    # SMTP / Email
-    SMTP_HOST: str = os.getenv("SMTP_HOST", "smtpout.secureserver.net")
-    SMTP_PORT: int = int(os.getenv("SMTP_PORT", "465"))
-    SMTP_USE_SSL: bool = os.getenv("SMTP_USE_SSL", "true").lower() == "true"
-    SMTP_USE_TLS: bool = os.getenv("SMTP_USE_TLS", "false").lower() == "true"
-    SMTP_USERNAME: str = os.getenv("SMTP_USERNAME", "admin@marketyantra.com")
-    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
-    EMAIL_FROM: str = os.getenv("EMAIL_FROM", "admin@marketyantra.com")
-    EMAIL_FROM_NAME: str = os.getenv("EMAIL_FROM_NAME", "authYantra")
+    # ── Email / SMTP ───────────────────────────────────────────────────────────
+    SMTP_HOST: str = "smtpout.secureserver.net"
+    SMTP_PORT: int = 465
+    SMTP_USE_SSL: bool = True
+    SMTP_USE_TLS: bool = False
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    EMAIL_FROM: str = "noreply@authyantra.app"
+    EMAIL_FROM_NAME: str = "authYantra"
 
-    # Frontend URL (used in email links)
-    FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
+    # ── Frontend & CORS ────────────────────────────────────────────────────────
+    # FRONTEND_URL: the authYantra UI (Vite dev: 5173, prod: your domain)
+    FRONTEND_URL: str = "http://localhost:5173"
+    # CORS_ORIGINS: comma-separated list of allowed origins.
+    # In production, set explicitly — never use "*".
+    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 
-    # Password reset token expiry
-    PASSWORD_RESET_EXPIRE_MINUTES: int = int(os.getenv("PASSWORD_RESET_EXPIRE_MINUTES", "60"))
+    @property
+    def CORS_ORIGINS_LIST(self) -> list[str]:
+        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
 
-    # API settings
-    CORS_ORIGINS: list = ["*"]  # Restrict in production
-
-    class Config:
-        env_file = ".env"
-        case_sensitive = True
+    # ── Password Reset ─────────────────────────────────────────────────────────
+    PASSWORD_RESET_EXPIRE_MINUTES: int = 60
 
 
 @lru_cache()
 def get_settings() -> Settings:
-    """Get cached settings instance"""
     return Settings()

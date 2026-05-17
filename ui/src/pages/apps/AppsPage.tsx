@@ -11,8 +11,8 @@ import type { RegisteredApp } from '@/types'
 
 const appSchema = z.object({
   app_name: z.string().min(2, 'App name must be at least 2 characters'),
-  app_type: z.enum(['web', 'desktop', 'mobile']),
-  redirect_uris: z.string().min(1, 'At least one redirect URI is required'),
+  app_type: z.enum(['web', 'desktop', 'mobile', 'service']),
+  redirect_uris: z.string().optional(),
 })
 type AppForm = z.infer<typeof appSchema>
 
@@ -59,6 +59,7 @@ function AppCard({ app, orgId }: { app: RegisteredApp; orgId: string }) {
     web: 'bg-indigo-100 text-indigo-700',
     desktop: 'bg-amber-100 text-amber-700',
     mobile: 'bg-emerald-100 text-emerald-700',
+    service: 'bg-slate-100 text-slate-700',
   }
 
   return (
@@ -111,6 +112,14 @@ function AppCard({ app, orgId }: { app: RegisteredApp; orgId: string }) {
       </div>
 
       <div className="space-y-2">
+        {app.client_id && (
+          <div>
+            <p className="text-xs text-slate-500 font-medium">Client ID</p>
+            <code className="text-xs font-mono text-slate-600 bg-slate-100 px-2 py-1 rounded block truncate mt-0.5">
+              {app.client_id}
+            </code>
+          </div>
+        )}
         <div>
           <p className="text-xs text-slate-500 font-medium">API Key</p>
           <ApiKeyDisplay apiKey={app.api_key} />
@@ -151,7 +160,9 @@ function CreateAppModal({ orgId, onClose }: { orgId: string; onClose: () => void
       organizationsApi.createApp(orgId, {
         app_name: data.app_name,
         app_type: data.app_type,
-        redirect_uris: data.redirect_uris.split('\n').map((s) => s.trim()).filter(Boolean),
+        redirect_uris: data.redirect_uris
+          ? data.redirect_uris.split('\n').map((s) => s.trim()).filter(Boolean)
+          : [],
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['apps', orgId] })
@@ -189,12 +200,13 @@ function CreateAppModal({ orgId, onClose }: { orgId: string; onClose: () => void
               <option value="web">Web Application</option>
               <option value="desktop">Desktop Application</option>
               <option value="mobile">Mobile Application</option>
+              <option value="service">Service / Machine-to-Machine</option>
             </select>
           </div>
 
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1.5">
-              Redirect URIs <span className="text-slate-400 font-normal">(one per line)</span>
+              Redirect URIs <span className="text-slate-400 font-normal">(one per line, optional for service apps)</span>
             </label>
             <textarea {...register('redirect_uris')} rows={3}
               placeholder="https://yourapp.com/auth/callback"

@@ -32,15 +32,16 @@ function CreateUserModal({ orgId, onClose }: { orgId: string; onClose: () => voi
   const onSubmit = async (data: RegisterForm) => {
     setError(null)
     try {
-      // Step 1: create the account (no org required)
       await authApi.register(data)
-      // Step 2: add them to this org as member
       await organizationsApi.addMember(orgId, data.email, 'member')
       queryClient.invalidateQueries({ queryKey: ['users', orgId] })
       onClose()
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { detail?: string } } }
-      setError(e?.response?.data?.detail ?? 'Failed to create user')
+      const e = err as { response?: { data?: { detail?: unknown } } }
+      const d = e?.response?.data?.detail
+      if (typeof d === 'string') setError(d)
+      else if (Array.isArray(d)) setError(d.map((x: { msg?: string }) => x.msg ?? '').join(', '))
+      else setError('Failed to create user')
     }
   }
 
@@ -218,10 +219,15 @@ function UserRow({
   })
 
   const deleteMutation = useMutation({
-    mutationFn: () => usersApi.delete(orgId, user.id),
+    mutationFn: () => organizationsApi.removeMember(orgId, user.id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['users', orgId] })
       setConfirmDelete(false)
+    },
+    onError: (err: unknown) => {
+      const e = err as { response?: { data?: { detail?: unknown } } }
+      const d = e?.response?.data?.detail
+      console.error('Remove member failed:', typeof d === 'string' ? d : JSON.stringify(d))
     },
   })
 
@@ -288,7 +294,7 @@ function UserRow({
                 className="text-xs text-rose-500 hover:text-rose-700 font-medium flex items-center gap-1"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                Delete
+                Remove
               </button>
             )}
           </div>
@@ -308,10 +314,10 @@ function UserRow({
       {confirmDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6">
-            <h3 className="text-base font-semibold text-slate-900 mb-2">Delete user?</h3>
+            <h3 className="text-base font-semibold text-slate-900 mb-2">Remove from organization?</h3>
             <p className="text-sm text-slate-500 mb-5">
-              <span className="font-medium text-slate-700">{user.email}</span> will be permanently
-              removed along with all their role assignments.
+              <span className="font-medium text-slate-700">{user.email}</span> will be removed from
+              this organization. Their account will remain active.
             </p>
             {deleteMutation.isError && (
               <p className="text-rose-600 text-sm mb-3">
@@ -332,7 +338,7 @@ function UserRow({
                 className="flex-1 flex items-center justify-center gap-2 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-sm font-medium disabled:opacity-60"
               >
                 {deleteMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Delete
+                Remove
               </button>
             </div>
           </div>
@@ -402,7 +408,7 @@ export function UsersPage() {
               </tr>
             </thead>
             <tbody>
-              {users.map((u) => (
+              {users.map((u: User) => (
                 <UserRow key={u.id} user={u} orgId={orgId} currentUserId={currentUser?.user_id ?? ''} roles={roles} />
               ))}
             </tbody>

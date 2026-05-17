@@ -12,7 +12,10 @@ export default defineConfig({
   },
   server: {
     proxy: {
+      // Auth API routes
       '/auth': 'http://localhost:8000',
+
+      // Organization / admin API routes
       '/orgs': 'http://localhost:8000',
       '/roles': 'http://localhost:8000',
       '/users': 'http://localhost:8000',
@@ -20,7 +23,15 @@ export default defineConfig({
       '/health': 'http://localhost:8000',
       '/mfa': 'http://localhost:8000',
       '/admin': 'http://localhost:8000',
-      '/oauth': 'http://localhost:8000',
+
+      // OAuth API endpoints only — NOT /oauth/consent (that is the SPA consent page)
+      '/oauth/authorize': 'http://localhost:8000',
+      '/oauth/token': 'http://localhost:8000',
+      '/oauth/userinfo': 'http://localhost:8000',
+      '/oauth/introspect': 'http://localhost:8000',
+      '/oauth/revoke': 'http://localhost:8000',
+
+      // OIDC discovery
       '/.well-known': 'http://localhost:8000',
     },
   },

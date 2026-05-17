@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from sqlalchemy import (
     Column, String, Boolean, DateTime, ForeignKey,
-    Table, JSON, Index, LargeBinary, Text, Integer,
+    Table, JSON, Index, LargeBinary, Text, Integer, UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import declarative_base, relationship
@@ -24,6 +24,8 @@ ROLE_HIERARCHY = {
     "owner": 6, "admin": 5, "developer": 4,
     "auditor": 3, "billing": 2, "member": 1,
 }
+
+ADMIN_ROLES = {"owner", "admin"}
 
 
 # ---------------------------------------------------------------------------
@@ -87,6 +89,7 @@ class User(Base):
     mfa_credentials = relationship("MfaCredential", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
     sessions = relationship("Session", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
     audit_logs = relationship("AuditLog", back_populates="user", passive_deletes=True)
+    endpoint_permissions = relationship("UserEndpointPermission", back_populates="user", cascade="all, delete-orphan", passive_deletes=True, foreign_keys="UserEndpointPermission.user_id")
 
     __table_args__ = (
         Index("ix_users_organization_id", "organization_id"),
@@ -105,10 +108,14 @@ class UserOrganization(Base):
     org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True)
     role = Column(String(50), nullable=False, default="member")
     is_default = Column(Boolean, nullable=False, default=False)
+    is_active = Column(Boolean, nullable=False, default=True)   # deactivate without removing
+    invited_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    invited_at = Column(DateTime, nullable=True)
     joined_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     user = relationship("User", back_populates="memberships", foreign_keys=[user_id])
     organization = relationship("Organization", back_populates="memberships", foreign_keys=[org_id])
+    inviter = relationship("User", foreign_keys=[invited_by])
 
     __table_args__ = (
         Index("ix_user_organizations_user_id", "user_id"),
@@ -125,6 +132,9 @@ class OrgInvite(Base):
     invited_email = Column(String(255), nullable=False)
     token_hash = Column(String(255), nullable=False, unique=True)
     role = Column(String(50), nullable=False, default="member")
+    # "membership" = user exists, just joining org
+    # "signup"     = user doesn't exist yet, must register first
+    invite_type = Column(String(20), nullable=False, default="membership")
     invited_by_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     expires_at = Column(DateTime, nullable=False)
     accepted_at = Column(DateTime, nullable=True)
@@ -147,6 +157,8 @@ class Role(Base):
     organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
     name = Column(String(255), nullable=False)
     description = Column(String(500), nullable=True)
+    # permissions schema: {endpoint_id: {create, read, update, delete, execute}}
+    # validated in the API layer
     permissions = Column(JSON, default=dict, nullable=False)
     is_active = Column(Boolean, default=True)
     is_system = Column(Boolean, default=False)
@@ -185,9 +197,11 @@ class RegisteredApp(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
     app_name = Column(String(255), nullable=False)
-    app_type = Column(String(50), nullable=False)           # web | desktop | mobile | service
-    client_id = Column(String(255), nullable=True, unique=True)    # OAuth 2.0 client_id
-    client_secret_hash = Column(String(255), nullable=True)        # None = public client
+    slug = Column(String(255), nullable=True)          # URL-friendly identifier
+    description = Column(Text, nullable=True)
+    app_type = Column(String(50), nullable=False, default="web")  # web|desktop|mobile|service
+    client_id = Column(String(255), nullable=True, unique=True)
+    client_secret_hash = Column(String(255), nullable=True)
     api_key = Column(String(255), nullable=False, unique=True)
     redirect_uris = Column(JSON, default=list, nullable=False)
     allowed_scopes = Column(JSON, default=list, nullable=False)
@@ -202,11 +216,14 @@ class RegisteredApp(Base):
 
     organization = relationship("Organization", back_populates="apps")
     oauth_codes = relationship("OAuth2AuthCode", back_populates="app", cascade="all, delete-orphan", passive_deletes=True)
+    endpoints = relationship("RegisteredEndpoint", back_populates="application", cascade="all, delete-orphan", passive_deletes=True)
+    sso_providers = relationship("ApplicationSSOProvider", back_populates="application", cascade="all, delete-orphan", passive_deletes=True)
 
     __table_args__ = (
         Index("ix_registered_apps_organization_id", "organization_id"),
         Index("ix_registered_apps_api_key", "api_key"),
         Index("ix_registered_apps_client_id", "client_id"),
+        UniqueConstraint("organization_id", "slug", name="uq_app_org_slug"),
     )
 
 
@@ -216,13 +233,24 @@ class RegisteredEndpoint(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
-    endpoint = Column(String(255), nullable=False)
-    actions = Column(JSON, default=list, nullable=False)
+    application_id = Column(UUID(as_uuid=True), ForeignKey("registered_apps.id", ondelete="CASCADE"), nullable=True)
+    name = Column(String(255), nullable=True)          # human-readable name
+    code = Column(String(255), nullable=True)          # machine identifier e.g. GET_USERS
+    endpoint = Column(String(255), nullable=False)     # path e.g. /api/users
+    method = Column(String(10), nullable=True)         # GET|POST|PUT|PATCH|DELETE
+    actions = Column(JSON, default=list, nullable=False)  # legacy field kept for compat
     description = Column(String(500), nullable=True)
+    is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
-    __table_args__ = (Index("ix_registered_endpoints_org_id", "organization_id"),)
+    application = relationship("RegisteredApp", back_populates="endpoints")
+    user_permissions = relationship("UserEndpointPermission", back_populates="endpoint", cascade="all, delete-orphan", passive_deletes=True)
+
+    __table_args__ = (
+        Index("ix_registered_endpoints_org_id", "organization_id"),
+        Index("ix_registered_endpoints_app_id", "application_id"),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -264,18 +292,74 @@ class EntraIDSession(Base):
 
 
 # ===========================================================================
-# NEW TABLES
+# NEW / EXTENDED TABLES
 # ===========================================================================
 
+class UserEndpointPermission(Base):
+    """Direct user ↔ endpoint CRUDX permission grant (bypasses role system)."""
+    __tablename__ = "user_endpoint_permissions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    endpoint_id = Column(UUID(as_uuid=True), ForeignKey("registered_endpoints.id", ondelete="CASCADE"), nullable=False)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    can_create = Column(Boolean, default=False, nullable=False)
+    can_read = Column(Boolean, default=False, nullable=False)
+    can_update = Column(Boolean, default=False, nullable=False)
+    can_delete = Column(Boolean, default=False, nullable=False)
+    can_execute = Column(Boolean, default=False, nullable=False)
+    granted_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    user = relationship("User", back_populates="endpoint_permissions", foreign_keys=[user_id])
+    endpoint = relationship("RegisteredEndpoint", back_populates="user_permissions")
+    granter = relationship("User", foreign_keys=[granted_by])
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "endpoint_id", name="uq_user_endpoint_perm"),
+        Index("ix_user_endpoint_perms_user_id", "user_id"),
+        Index("ix_user_endpoint_perms_endpoint_id", "endpoint_id"),
+        Index("ix_user_endpoint_perms_org_id", "org_id"),
+    )
+
+
+class ApplicationSSOProvider(Base):
+    """Per-application SSO / social-login provider credentials."""
+    __tablename__ = "application_sso_providers"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    application_id = Column(UUID(as_uuid=True), ForeignKey("registered_apps.id", ondelete="CASCADE"), nullable=False)
+    # google | microsoft | github | facebook | linkedin | saml | oidc
+    provider = Column(String(50), nullable=False)
+    display_name = Column(String(255), nullable=True)
+    # Fernet-encrypted values
+    client_id_encrypted = Column(Text, nullable=True)
+    client_secret_encrypted = Column(Text, nullable=True)
+    tenant_id_encrypted = Column(Text, nullable=True)   # Microsoft-specific
+    redirect_uri = Column(String(500), nullable=False)
+    scopes = Column(JSON, default=list, nullable=False)
+    extra_config = Column(JSON, default=dict, nullable=False)  # provider-specific extras
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    application = relationship("RegisteredApp", back_populates="sso_providers")
+
+    __table_args__ = (
+        UniqueConstraint("application_id", "provider", name="uq_app_sso_provider"),
+        Index("ix_app_sso_providers_application_id", "application_id"),
+    )
+
+
 class MfaCredential(Base):
-    """TOTP / email-OTP credentials per user"""
     __tablename__ = "mfa_credentials"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    type = Column(String(50), nullable=False)                    # totp | email
-    secret_encrypted = Column(Text, nullable=True)               # Fernet-encrypted TOTP secret
-    backup_codes_encrypted = Column(Text, nullable=True)         # Fernet-encrypted JSON list
+    type = Column(String(50), nullable=False)
+    secret_encrypted = Column(Text, nullable=True)
+    backup_codes_encrypted = Column(Text, nullable=True)
     is_verified = Column(Boolean, default=False)
     is_active = Column(Boolean, default=True)
     last_used_at = Column(DateTime, nullable=True)
@@ -288,7 +372,6 @@ class MfaCredential(Base):
 
 
 class Session(Base):
-    """Long-lived SSO session record"""
     __tablename__ = "sessions"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -312,7 +395,7 @@ class Session(Base):
 
 
 class IdentityProvider(Base):
-    """Per-org IdP: google | github | microsoft | saml | oidc | magic_link"""
+    """Org-level IdP (legacy; new per-app SSO uses ApplicationSSOProvider)."""
     __tablename__ = "identity_providers"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -320,7 +403,7 @@ class IdentityProvider(Base):
     name = Column(String(255), nullable=False)
     type = Column(String(50), nullable=False)
     is_active = Column(Boolean, default=True)
-    config_encrypted = Column(Text, nullable=True)        # Fernet-encrypted JSON config
+    config_encrypted = Column(Text, nullable=True)
     attribute_mapping = Column(JSON, default=dict, nullable=False)
     auto_provision = Column(Boolean, default=True)
     default_role = Column(String(50), default="member")
@@ -333,7 +416,6 @@ class IdentityProvider(Base):
 
 
 class OAuth2AuthCode(Base):
-    """Short-lived authorization codes for OAuth 2.0 Authorization Code flow"""
     __tablename__ = "oauth2_auth_codes"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -343,9 +425,9 @@ class OAuth2AuthCode(Base):
     code_hash = Column(String(255), nullable=False, unique=True)
     redirect_uri = Column(String(500), nullable=False)
     scopes = Column(JSON, default=list, nullable=False)
-    code_challenge = Column(String(255), nullable=True)        # PKCE
-    code_challenge_method = Column(String(10), nullable=True)  # S256 | plain
-    nonce = Column(String(255), nullable=True)                 # OIDC nonce
+    code_challenge = Column(String(255), nullable=True)
+    code_challenge_method = Column(String(10), nullable=True)
+    nonce = Column(String(255), nullable=True)
     expires_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
@@ -360,18 +442,17 @@ class OAuth2AuthCode(Base):
 
 
 class AuditLog(Base):
-    """Immutable audit trail — never updated, never cascade-deleted"""
     __tablename__ = "audit_logs"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    action = Column(String(100), nullable=False)       # "user.login", "org.member_added", …
-    resource_type = Column(String(50), nullable=True)  # user | org | app | role | mfa | idp
+    action = Column(String(100), nullable=False)
+    resource_type = Column(String(50), nullable=True)
     resource_id = Column(String(255), nullable=True)
     ip_address = Column(String(50), nullable=True)
     user_agent = Column(String(500), nullable=True)
-    status = Column(String(20), nullable=False, default="success")  # success | failure
+    status = Column(String(20), nullable=False, default="success")
     details = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
