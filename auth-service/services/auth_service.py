@@ -128,7 +128,7 @@ class AuthService:
         user_id: str,
         org_id: UUID,
     ) -> bool:
-        """Check if user is owner or admin of an organization."""
+        """Check if user is an active owner or admin of an organization."""
         try:
             from models import UserOrganization
             from sqlalchemy import or_
@@ -138,6 +138,7 @@ class AuthService:
                 select(UserOrganization).where(
                     UserOrganization.user_id == user_uuid,
                     UserOrganization.org_id == org_id,
+                    UserOrganization.is_active == True,
                     or_(
                         UserOrganization.role == "owner",
                         UserOrganization.role == "admin",

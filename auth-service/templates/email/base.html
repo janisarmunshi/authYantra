@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>{{ subject }}</title>
+</head>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:'Segoe UI',Roboto,Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="padding:40px 16px;">
+    <tr>
+      <td align="center">
+        <table width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;">
+
+          <!-- Brand header -->
+          <tr>
+            <td align="center" style="padding-bottom:24px;">
+              <table cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="background:{{ brand_color }};border-radius:12px;padding:12px 20px;">
+                    {% if org_logo_url %}
+                    <img src="{{ org_logo_url }}" alt="{{ org_name }}" height="28"
+                         style="vertical-align:middle;margin-right:8px;" />
+                    {% endif %}
+                    <span style="color:#fff;font-size:18px;font-weight:700;letter-spacing:-0.3px;">
+                      {{ org_name }}
+                    </span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Main card -->
+          <tr>
+            <td style="background:#fff;border-radius:16px;padding:40px 36px;
+                       box-shadow:0 1px 3px rgba(0,0,0,.1);">
+              {% block content %}{% endblock %}
+              <hr style="border:none;border-top:1px solid #e2e8f0;margin:24px 0 20px;" />
+              <p style="margin:0;color:#94a3b8;font-size:12px;line-height:1.6;">
+                {% block footer_note %}{% endblock %}
+              </p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td align="center" style="padding-top:24px;">
+              <p style="margin:0;color:#94a3b8;font-size:11px;">
+                Sent by {{ org_name }} &middot;
+                <a href="{{ app_url }}" style="color:#94a3b8;">{{ app_url }}</a>
+              </p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Plus, AppWindow, Loader2, AlertCircle, Copy, Check, Eye, EyeOff, Trash2 } from 'lucide-react'
+import { Plus, AppWindow, Loader2, AlertCircle, Copy, Check, Eye, EyeOff, Trash2, Pencil } from 'lucide-react'
 import { organizationsApi } from '@/api/organizations'
 import { useAuth } from '@/context/AuthContext'
 import { PageHeader } from '@/components/ui/PageHeader'
@@ -13,6 +13,7 @@ const appSchema = z.object({
   app_name: z.string().min(2, 'App name must be at least 2 characters'),
   app_type: z.enum(['web', 'desktop', 'mobile', 'service']),
   redirect_uris: z.string().optional(),
+  is_confidential: z.boolean(),
 })
 type AppForm = z.infer<typeof appSchema>
 
@@ -41,10 +42,108 @@ function ApiKeyDisplay({ apiKey }: { apiKey: string }) {
   )
 }
 
+function EditAppModal({ app, orgId, onClose }: { app: RegisteredApp; orgId: string; onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const [error, setError] = useState<string | null>(null)
+  const [form, setForm] = useState({
+    app_name: app.app_name,
+    client_id: app.client_id ?? '',
+    redirect_uris: app.redirect_uris.join('\n'),
+    is_confidential: app.is_confidential,
+  })
+
+  const mutation = useMutation({
+    mutationFn: () => organizationsApi.updateApp(orgId, app.id, {
+      app_name: form.app_name.trim() || undefined,
+      client_id: form.client_id.trim() || undefined,
+      redirect_uris: form.redirect_uris.split('\n').map(s => s.trim()).filter(Boolean),
+      is_confidential: form.is_confidential,
+    }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['apps', orgId] })
+      onClose()
+    },
+    onError: (err: unknown) => {
+      const e = err as { response?: { data?: { detail?: string } } }
+      setError(e?.response?.data?.detail ?? 'Failed to update app')
+    },
+  })
+
+  const inp = 'w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500'
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
+        <h3 className="text-base font-semibold text-slate-900 mb-5">Edit Application</h3>
+
+        {error && (
+          <div className="flex items-start gap-2 p-3 mb-4 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm">
+            <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />{error}
+          </div>
+        )}
+
+        <div className="space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">App Name</label>
+            <input className={inp} value={form.app_name}
+              onChange={e => setForm(p => ({ ...p, app_name: e.target.value }))} />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">Client ID</label>
+            <input className={inp} value={form.client_id}
+              placeholder="client_xxxxxxxxxxxx"
+              onChange={e => setForm(p => ({ ...p, client_id: e.target.value }))} />
+            <p className="text-xs text-slate-400 mt-1">
+              Changing this will break existing integrations until they are updated.
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">
+              Callback / Redirect URIs <span className="text-slate-400 font-normal">(one per line)</span>
+            </label>
+            <textarea className={`${inp} resize-none`} rows={4}
+              placeholder="http://localhost:3000/callback"
+              value={form.redirect_uris}
+              onChange={e => setForm(p => ({ ...p, redirect_uris: e.target.value }))} />
+          </div>
+
+          <label className="flex items-start gap-3 cursor-pointer select-none">
+            <input type="checkbox" className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              checked={form.is_confidential}
+              onChange={e => setForm(p => ({ ...p, is_confidential: e.target.checked }))} />
+            <div>
+              <p className="text-sm font-medium text-slate-700">Confidential client</p>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Uncheck for browser SPAs and mobile apps using PKCE — they cannot keep a client_secret secure.
+                Confidential clients must send a client_secret on every token request.
+              </p>
+            </div>
+          </label>
+        </div>
+
+        <div className="flex gap-3 pt-5">
+          <button type="button" onClick={onClose}
+            className="flex-1 py-2 px-4 border border-slate-300 text-slate-700 rounded-lg text-sm font-medium hover:bg-slate-50">
+            Cancel
+          </button>
+          <button onClick={() => mutation.mutate()} disabled={mutation.isPending}
+            className="flex-1 flex items-center justify-center gap-2 py-2 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium disabled:opacity-60">
+            {mutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+            Save Changes
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function AppCard({ app, orgId }: { app: RegisteredApp; orgId: string }) {
   const queryClient = useQueryClient()
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [showEdit, setShowEdit] = useState(false)
 
   const deleteMutation = useMutation({
     mutationFn: () => organizationsApi.deleteApp(orgId, app.id),
@@ -82,6 +181,11 @@ function AppCard({ app, orgId }: { app: RegisteredApp; orgId: string }) {
           }`}>
             {app.is_active ? 'Active' : 'Inactive'}
           </span>
+          <button onClick={() => setShowEdit(true)}
+            className="p-1 rounded hover:bg-indigo-50 text-slate-400 hover:text-indigo-500 transition-colors"
+            title="Edit app">
+            <Pencil className="h-4 w-4" />
+          </button>
           {!confirmDelete ? (
             <button onClick={() => setConfirmDelete(true)}
               className="p-1 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-500 transition-colors">
@@ -142,6 +246,8 @@ function AppCard({ app, orgId }: { app: RegisteredApp; orgId: string }) {
           Registered {new Date(app.created_at).toLocaleDateString()}
         </p>
       </div>
+
+      {showEdit && <EditAppModal app={app} orgId={orgId} onClose={() => setShowEdit(false)} />}
     </div>
   )
 }
@@ -152,7 +258,7 @@ function CreateAppModal({ orgId, onClose }: { orgId: string; onClose: () => void
 
   const { register, handleSubmit, formState: { errors } } = useForm<AppForm>({
     resolver: zodResolver(appSchema),
-    defaultValues: { app_type: 'web' },
+    defaultValues: { app_type: 'web', is_confidential: false },
   })
 
   const mutation = useMutation({
@@ -163,6 +269,7 @@ function CreateAppModal({ orgId, onClose }: { orgId: string; onClose: () => void
         redirect_uris: data.redirect_uris
           ? data.redirect_uris.split('\n').map((s) => s.trim()).filter(Boolean)
           : [],
+        is_confidential: data.is_confidential,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['apps', orgId] })
@@ -213,6 +320,18 @@ function CreateAppModal({ orgId, onClose }: { orgId: string; onClose: () => void
               className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none" />
             {errors.redirect_uris && <p className="text-rose-500 text-xs mt-1">{errors.redirect_uris.message}</p>}
           </div>
+
+          <label className="flex items-start gap-3 cursor-pointer select-none">
+            <input type="checkbox" {...register('is_confidential')}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+            <div>
+              <p className="text-sm font-medium text-slate-700">Confidential client</p>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Leave unchecked for browser SPAs and mobile apps using PKCE.
+                Confidential clients must send a client_secret on every token request.
+              </p>
+            </div>
+          </label>
 
           <div className="flex gap-3 pt-1">
             <button type="button" onClick={onClose}

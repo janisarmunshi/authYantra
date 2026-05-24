@@ -9,13 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy import select
-
-
-class EntraIdUpdate(BaseModel):
-    tenant_id: str
-    client_id: str
-    client_secret: str
+from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -23,12 +17,13 @@ from config import get_settings
 from database import get_db_session
 from models import (
     ApplicationSSOProvider, IdentityProvider, OrgInvite,
-    Organization, RegisteredApp, RefreshToken, User,
-    UserOrganization,
+    Organization, RegisteredApp, RefreshToken, Role, User,
+    UserOrganization, user_roles_table,
 )
 from schemas import (
     ApplicationSSOProviderCreate, ApplicationSSOProviderResponse,
     ApplicationSSOProviderUpdate,
+    BlockUserRequest,
     IdentityProviderCreate, IdentityProviderResponse, IdentityProviderUpdate,
     MembershipUpdateRequest,
     OrgInviteCreate, OrgInviteResponse,
@@ -47,6 +42,14 @@ router = APIRouter(tags=["organizations", "apps", "sso"])
 settings = get_settings()
 
 INVITE_EXPIRE_HOURS = 72
+
+
+# ── Inline request bodies (too small to warrant a schemas.py entry) ───────────
+
+class EntraIdUpdate(BaseModel):
+    tenant_id: str
+    client_id: str
+    client_secret: str
 
 
 # ---------------------------------------------------------------------------
@@ -132,10 +135,30 @@ async def create_organization(
         )
         db.add(membership)
 
+        admin_role = Role(
+            organization_id=org_id,
+            name="admin",
+            description="Organization administrator",
+            permissions={"*": ["read", "write", "delete", "modify"]},
+            is_system=True,
+        )
+        user_role = Role(
+            organization_id=org_id,
+            name="user",
+            description="Standard organization user",
+            permissions={},
+            is_system=True,
+        )
+        db.add_all([admin_role, user_role])
+
         user_result = await db.execute(select(User).where(User.id == user_id))
         user = user_result.scalar_one_or_none()
         if user and is_first:
             user.organization_id = org_id
+        await db.flush()
+        await db.execute(
+            insert(user_roles_table).values(user_id=user_id, role_id=admin_role.id)
+        )
 
         await db.commit()
         await db.refresh(org)
@@ -212,6 +235,10 @@ async def update_organization(
         org.mfa_required = data.mfa_required
     if data.allowed_email_domains is not None:
         org.allowed_email_domains = data.allowed_email_domains
+    if data.session_timeout_minutes is not None:
+        org.session_timeout_minutes = data.session_timeout_minutes
+    if data.invite_expire_hours is not None:
+        org.invite_expire_hours = data.invite_expire_hours
 
     await AuditService.log(db, "org.update", org_id=org_id, user_id=UUID(user_info["user_id"]),
                            resource_type="org", resource_id=str(org_id))
@@ -286,11 +313,7 @@ async def list_members(
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-    is_authorized, error = await AuthService.verify_org_ownership_or_admin(
-        db, user_info["user_id"], user_info.get("org_id"), org_id
-    )
-    if not is_authorized:
-        raise HTTPException(status_code=403, detail=error or "Access denied")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
 
     result = await db.execute(
         select(UserOrganization)
@@ -399,6 +422,90 @@ async def remove_member(
     if not success:
         raise HTTPException(status_code=400, detail=error)
     return {"message": "Member removed from organization"}
+
+
+@router.post("/orgs/{org_id}/users/{user_id}/block")
+async def block_user(
+    org_id: UUID,
+    user_id: UUID,
+    data: BlockUserRequest,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Manually block a user (admin only). Revokes all their active tokens."""
+    user_info = AuthService.verify_and_get_user(authorization)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+
+    # Verify the target user is a member of this org
+    m = await db.execute(
+        select(UserOrganization).where(
+            UserOrganization.user_id == user_id,
+            UserOrganization.org_id == org_id,
+        )
+    )
+    if not m.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="User is not a member of this organization")
+
+    user_result = await db.execute(select(User).where(User.id == user_id))
+    target = user_result.scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    target.is_blocked = True
+    target.blocked_reason = data.reason
+    target.blocked_at = datetime.utcnow()
+    target.blocked_by_id = UUID(user_info["user_id"])
+
+    # Revoke all active refresh tokens immediately
+    tokens = await db.execute(
+        select(RefreshToken).where(
+            RefreshToken.user_id == user_id,
+            RefreshToken.is_revoked == False,
+        )
+    )
+    for t in tokens.scalars().all():
+        t.is_revoked = True
+
+    await AuditService.log(
+        db, "user.blocked", org_id=org_id, user_id=UUID(user_info["user_id"]),
+        resource_type="user", resource_id=str(user_id),
+        details={"reason": data.reason},
+    )
+    await db.commit()
+    return {"message": f"User {user_id} has been blocked"}
+
+
+@router.post("/orgs/{org_id}/users/{user_id}/unblock")
+async def unblock_user(
+    org_id: UUID,
+    user_id: UUID,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Remove a manual block from a user (admin only)."""
+    user_info = AuthService.verify_and_get_user(authorization)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+
+    user_result = await db.execute(select(User).where(User.id == user_id))
+    target = user_result.scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    target.is_blocked = False
+    target.blocked_reason = None
+    target.blocked_at = None
+    target.blocked_by_id = None
+
+    await AuditService.log(
+        db, "user.unblocked", org_id=org_id, user_id=UUID(user_info["user_id"]),
+        resource_type="user", resource_id=str(user_id),
+    )
+    await db.commit()
+    return {"message": f"User {user_id} has been unblocked"}
 
 
 # ===========================================================================
@@ -622,6 +729,8 @@ async def update_app(
         app.app_name = data.app_name
     if data.description is not None:
         app.description = data.description
+    if data.client_id is not None:
+        app.client_id = data.client_id
     if data.redirect_uris is not None:
         app.redirect_uris = data.redirect_uris
     if data.allowed_scopes is not None:
@@ -630,6 +739,8 @@ async def update_app(
         app.allowed_grant_types = data.allowed_grant_types
     if data.is_active is not None:
         app.is_active = data.is_active
+    if data.is_confidential is not None:
+        app.is_confidential = data.is_confidential
 
     await db.commit()
     await db.refresh(app)
@@ -840,10 +951,10 @@ async def delete_sso_provider(
 # Legacy org-level Identity Providers
 # ===========================================================================
 
-from models import IdentityProvider as IdP  # noqa
+IdP = IdentityProvider  # local alias for brevity in this section
 
 
-def _idp_dict(idp: IdP) -> dict:
+def _idp_dict(idp: IdentityProvider) -> dict:
     return IdentityProviderResponse(
         id=str(idp.id), name=idp.name, type=idp.type, is_active=idp.is_active,
         auto_provision=idp.auto_provision, default_role=idp.default_role,
@@ -859,11 +970,7 @@ async def list_identity_providers(
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-    is_authorized, error = await AuthService.verify_org_ownership_or_admin(
-        db, user_info["user_id"], user_info.get("org_id"), org_id
-    )
-    if not is_authorized:
-        raise HTTPException(status_code=403, detail=error or "Access denied")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
     result = await db.execute(select(IdP).where(IdP.organization_id == org_id))
     return [_idp_dict(idp) for idp in result.scalars().all()]
 
@@ -938,5 +1045,3 @@ async def delete_identity_provider(
     await db.delete(idp)
     await db.commit()
     return {"message": "Identity provider deleted"}
-
-

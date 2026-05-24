@@ -26,8 +26,13 @@ class UserService:
         email: str,
         password: str,
         username: Optional[str] = None,
+        organization_id: Optional[UUID] = None,
     ) -> Tuple[Optional[User], Optional[str]]:
-        """Register a new user with no org affiliation."""
+        """Register a new user.
+
+        organization_id is kept for internal/backward-compatible callers. The
+        public registration endpoint remains invite-based for org membership.
+        """
         try:
             existing = await db.execute(select(User).where(User.email == email))
             if existing.scalar_one_or_none():
@@ -41,10 +46,19 @@ class UserService:
             new_user = User(
                 email=email,
                 username=username,
+                organization_id=organization_id,
                 password_hash=UserService.hash_password(password),
                 is_active=True,
             )
             db.add(new_user)
+            await db.flush()
+            if organization_id:
+                db.add(UserOrganization(
+                    user_id=new_user.id,
+                    org_id=organization_id,
+                    role="member",
+                    is_default=True,
+                ))
             await db.commit()
             await db.refresh(new_user)
             return new_user, None
@@ -61,12 +75,14 @@ class UserService:
         db: AsyncSession,
         email: str,
         password: str,
+        organization_id: Optional[UUID] = None,
     ) -> Tuple[Optional[User], Optional[str]]:
         """Authenticate by email+password only (org-agnostic)."""
         try:
-            result = await db.execute(
-                select(User).where(User.email == email, User.is_active == True)
-            )
+            query = select(User).where(User.email == email, User.is_active == True)
+            if organization_id:
+                query = query.where(User.organization_id == organization_id)
+            result = await db.execute(query)
             user = result.scalar_one_or_none()
             if not user:
                 return None, "Invalid email or password"
@@ -76,6 +92,7 @@ class UserService:
                 return None, "Invalid email or password"
             return user, None
         except Exception as e:
+            await db.rollback()
             return None, f"Error authenticating user: {str(e)}"
 
     @staticmethod

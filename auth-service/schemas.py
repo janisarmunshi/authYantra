@@ -38,6 +38,14 @@ class OrganizationUpdate(BaseModel):
     description: Optional[str] = None
     mfa_required: Optional[bool] = None
     allowed_email_domains: Optional[List[str]] = None
+    session_timeout_minutes: Optional[int] = Field(None, ge=5, le=1440)
+    invite_expire_hours: Optional[int] = Field(None, ge=1, le=720)
+
+
+class UserProfileUpdate(BaseModel):
+    display_name: Optional[str] = Field(None, max_length=255)
+    username: Optional[str] = Field(None, min_length=3, max_length=255)
+    avatar_url: Optional[str] = Field(None, max_length=500)
 
 
 OrganizationEntraIDUpdate = OrganizationUpdate  # backwards compat alias
@@ -92,6 +100,10 @@ class MembershipUpdateRequest(BaseModel):
     is_active: Optional[bool] = None
 
 
+class BlockUserRequest(BaseModel):
+    reason: Optional[str] = Field(None, max_length=255)
+
+
 class OrgInviteCreate(BaseModel):
     email: EmailStr
     role: str = Field("member", pattern=ROLE_PATTERN)
@@ -112,12 +124,30 @@ class OrgInviteResponse(BaseModel):
 
 # ── User ──────────────────────────────────────────────────────────────────────
 
+def _validate_password_strength(v: str) -> str:
+    """Enforce minimum password complexity rules."""
+    if len(v) < 8:
+        raise ValueError("Password must be at least 8 characters")
+    if not any(c.isupper() for c in v):
+        raise ValueError("Password must contain at least one uppercase letter")
+    if not any(c.isdigit() for c in v):
+        raise ValueError("Password must contain at least one digit")
+    if not any(c in r'!@#$%^&*(),.?":{}|<>_\-+=' for c in v):
+        raise ValueError("Password must contain at least one special character")
+    return v
+
+
 class UserRegister(BaseModel):
     email: EmailStr
     username: Optional[str] = Field(None, min_length=3, max_length=255)
     password: str = Field(..., min_length=8)
     # Optional invite token — if provided, user is auto-joined to the org
     invite_token: Optional[str] = None
+
+    @field_validator("password")
+    @classmethod
+    def password_strength(cls, v: str) -> str:
+        return _validate_password_strength(v)
 
 
 class UserLogin(BaseModel):
@@ -135,6 +165,7 @@ class UserResponse(BaseModel):
     avatar_url: Optional[str]
     is_active: bool
     is_locked: bool
+    is_blocked: bool = False
     mfa_enabled: bool
     organization_id: Optional[UUID]
     last_login_at: Optional[datetime]
@@ -298,16 +329,21 @@ class RegisteredAppCreate(BaseModel):
     redirect_uris: List[str] = Field(default=[])
     allowed_scopes: List[str] = Field(default=["openid", "profile", "email"])
     allowed_grant_types: List[str] = Field(default=["authorization_code", "refresh_token"])
-    is_confidential: bool = True
+    is_confidential: bool = Field(
+        False,
+        description="False for public clients using PKCE. Confidential clients require a stored client_secret_hash.",
+    )
 
 
 class RegisteredAppUpdate(BaseModel):
     app_name: Optional[str] = None
     description: Optional[str] = None
+    client_id: Optional[str] = Field(None, description="Update the OAuth client_id for this application")
     redirect_uris: Optional[List[str]] = None
     allowed_scopes: Optional[List[str]] = None
     allowed_grant_types: Optional[List[str]] = None
     is_active: Optional[bool] = None
+    is_confidential: Optional[bool] = Field(None, description="False for public clients (SPAs using PKCE); True requires client_secret on token exchange")
 
 
 class RegisteredAppResponse(BaseModel):
@@ -325,7 +361,7 @@ class RegisteredAppResponse(BaseModel):
     access_token_lifetime: int = 900
     refresh_token_lifetime: int = 604800
     is_active: bool
-    is_confidential: bool = True
+    is_confidential: bool = False
 
     class Config:
         from_attributes = True
@@ -434,6 +470,11 @@ class ChangePasswordRequest(BaseModel):
     old_password: str = Field(..., min_length=1)
     new_password: str = Field(..., min_length=8)
 
+    @field_validator("new_password")
+    @classmethod
+    def new_password_strength(cls, v: str) -> str:
+        return _validate_password_strength(v)
+
 
 class ForgotPasswordRequest(BaseModel):
     email: EmailStr
@@ -442,6 +483,11 @@ class ForgotPasswordRequest(BaseModel):
 class ResetPasswordRequest(BaseModel):
     token: str = Field(..., min_length=1)
     new_password: str = Field(..., min_length=8)
+
+    @field_validator("new_password")
+    @classmethod
+    def new_password_strength(cls, v: str) -> str:
+        return _validate_password_strength(v)
 
 
 class ResetPasswordVerifyResponse(BaseModel):
@@ -473,6 +519,94 @@ class MfaStatusResponse(BaseModel):
     enabled: bool
     type: Optional[str]
     last_used_at: Optional[datetime]
+
+
+# ── Role Catalog ─────────────────────────────────────────────────────────────
+
+class RoleCatalogCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    description: Optional[str] = Field(None, max_length=500)
+    role_ids: List[UUID] = Field(default=[], description="Role IDs to include in this catalog")
+
+
+class RoleCatalogUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=255)
+    description: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class RoleCatalogEntryAdd(BaseModel):
+    role_id: UUID
+
+
+class RoleCatalogResponse(BaseModel):
+    id: UUID
+    organization_id: UUID
+    name: str
+    description: Optional[str]
+    is_active: bool
+    role_ids: List[UUID] = []
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ── Endpoint Catalog ──────────────────────────────────────────────────────────
+
+class EndpointCatalogEntrySchema(BaseModel):
+    endpoint_id: UUID
+    can_create: bool = False
+    can_read: bool = True
+    can_update: bool = False
+    can_delete: bool = False
+    can_execute: bool = False
+
+
+class EndpointCatalogCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    description: Optional[str] = Field(None, max_length=500)
+    entries: List[EndpointCatalogEntrySchema] = Field(default=[])
+
+
+class EndpointCatalogUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=255)
+    description: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class EndpointCatalogResponse(BaseModel):
+    id: UUID
+    organization_id: UUID
+    name: str
+    description: Optional[str]
+    is_active: bool
+    entries: List[EndpointCatalogEntrySchema] = []
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ── Rate Limits ───────────────────────────────────────────────────────────────
+
+class OrgRateLimitUpdate(BaseModel):
+    requests_per_minute: Optional[int] = Field(None, ge=1, le=10000)
+    login_attempts_per_minute: Optional[int] = Field(None, ge=1, le=100)
+    register_attempts_per_minute: Optional[int] = Field(None, ge=1, le=100)
+
+
+class OrgRateLimitResponse(BaseModel):
+    org_id: UUID
+    requests_per_minute: int
+    login_attempts_per_minute: int
+    register_attempts_per_minute: int
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
 
 
 # ── Identity Provider (legacy org-level) ──────────────────────────────────────

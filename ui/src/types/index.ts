@@ -253,10 +253,12 @@ export interface CreateAppRequest {
 export interface UpdateAppRequest {
   app_name?: string
   description?: string
+  client_id?: string
   redirect_uris?: string[]
   allowed_scopes?: string[]
   allowed_grant_types?: string[]
   is_active?: boolean
+  is_confidential?: boolean
 }
 
 // ─── Endpoints ────────────────────────────────────────────────────────────────

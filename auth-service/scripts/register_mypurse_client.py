@@ -40,7 +40,10 @@ async def main():
     async with Session() as db:
         # ── 1. Check if client already registered ─────────────────────────────
         existing = await db.execute(
-            select(RegisteredApp).where(RegisteredApp.client_id == MYPURSE_CLIENT_ID)
+            select(RegisteredApp).where(
+                (RegisteredApp.client_id == MYPURSE_CLIENT_ID)
+                | (RegisteredApp.app_name == MYPURSE_APP_NAME)
+            )
         )
         app = existing.scalar_one_or_none()
         if app:

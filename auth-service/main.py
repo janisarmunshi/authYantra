@@ -7,45 +7,47 @@ from pathlib import Path
 from sqlalchemy import text
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+import logging
+
 from config import get_settings
-from middleware import TenantIsolationMiddleware, ErrorHandlerMiddleware
+from middleware import (
+    TenantIsolationMiddleware,
+    ErrorHandlerMiddleware,
+    RequestIDMiddleware,
+    configure_json_logging,
+)
 from routes import auth, health, entra_id, roles, organizations
-from routes import oauth, mfa, admin, permissions
+from routes import oauth, mfa, admin, permissions, catalogs, google_auth, social_auth, api_keys, webhooks
 from services.rate_limiter import limiter
 from database import async_engine
 from models import Base
-import logging
 
 settings = get_settings()
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s  %(levelname)-8s  %(name)s  %(message)s",
-    datefmt="%H:%M:%S",
-)
+# Switch to structured JSON logging immediately at import time
+configure_json_logging(debug=settings.DEBUG)
 logger = logging.getLogger(__name__)
 
-# Suppress SQLAlchemy query noise unless DEBUG is True
-if not get_settings().DEBUG:
-    logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
 
+async def _run_compat_migrations(conn):
+    """
+    Idempotent column additions for pre-007 schema.
 
-async def _run_safe_migrations(conn):
+    All changes from Phase 1 onwards are handled by Alembic migration 008.
+    This function remains only for environments that have never run Alembic
+    and still have the original schema from the very first deployment.
+    Run `alembic upgrade head` to bring the DB fully up to date.
     """
-    Add new columns to existing tables without dropping data.
-    Uses IF NOT EXISTS so it is idempotent — safe to run on every startup.
-    """
-    migrations = [
-        # Fix old NOT NULL constraints — users/tokens start without an org
+    legacy = [
+        # Pre-007: fix NOT NULL constraints
         "ALTER TABLE users ALTER COLUMN organization_id DROP NOT NULL",
         "ALTER TABLE password_reset_tokens ALTER COLUMN organization_id DROP NOT NULL",
-        # organizations
+        # Pre-007: column additions covered by migrations 001-007
         "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS slug VARCHAR(255) UNIQUE",
         "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS description TEXT",
         "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS logo_url VARCHAR(500)",
         "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS mfa_required BOOLEAN DEFAULT FALSE",
         "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS allowed_email_domains JSON DEFAULT '[]'",
-        # users
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN DEFAULT FALSE",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name VARCHAR(255)",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(500)",
@@ -54,10 +56,8 @@ async def _run_safe_migrations(conn):
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN DEFAULT FALSE",
-        # roles
         "ALTER TABLE roles ADD COLUMN IF NOT EXISTS description VARCHAR(500)",
         "ALTER TABLE roles ADD COLUMN IF NOT EXISTS is_system BOOLEAN DEFAULT FALSE",
-        # registered_apps
         "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS client_id VARCHAR(255) UNIQUE",
         "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS client_secret_hash VARCHAR(255)",
         "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS allowed_scopes JSON DEFAULT '[]'",
@@ -68,34 +68,27 @@ async def _run_safe_migrations(conn):
         "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS logo_url VARCHAR(500)",
         "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS slug VARCHAR(255)",
         "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS description TEXT",
-        # registered_endpoints — application link + new metadata
         "ALTER TABLE registered_endpoints ADD COLUMN IF NOT EXISTS application_id UUID REFERENCES registered_apps(id) ON DELETE CASCADE",
         "ALTER TABLE registered_endpoints ADD COLUMN IF NOT EXISTS name VARCHAR(255)",
         "ALTER TABLE registered_endpoints ADD COLUMN IF NOT EXISTS code VARCHAR(255)",
         "ALTER TABLE registered_endpoints ADD COLUMN IF NOT EXISTS method VARCHAR(10)",
         "ALTER TABLE registered_endpoints ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE",
-        # user_organizations — membership enhancements
-        "ALTER TABLE user_organizations ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE NOT NULL",
-        "ALTER TABLE user_organizations ADD COLUMN IF NOT EXISTS invited_by UUID REFERENCES users(id) ON DELETE SET NULL",
-        "ALTER TABLE user_organizations ADD COLUMN IF NOT EXISTS invited_at TIMESTAMP",
-        # org_invites — invite type
-        "ALTER TABLE org_invites ADD COLUMN IF NOT EXISTS invite_type VARCHAR(20) DEFAULT 'membership'",
     ]
-    for sql in migrations:
+    for sql in legacy:
         try:
             await conn.execute(text(sql))
         except Exception as e:
-            logger.warning("Migration skipped (%s): %s", sql[:60], e)
+            logger.warning("Compat migration skipped (%s): %s", sql[:60], e)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting authYantra IAM Service")
     async with async_engine.begin() as conn:
-        # Create all new tables
+        # Create all tables declared in models (new tables only; existing ones are no-ops)
         await conn.run_sync(Base.metadata.create_all)
-        # Add new columns to existing tables
-        await _run_safe_migrations(conn)
+        # Apply pre-007 compat shims for legacy deployments that haven't run Alembic
+        await _run_compat_migrations(conn)
     yield
     logger.info("Shutting down authYantra IAM Service")
     await async_engine.dispose()
@@ -111,6 +104,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# ── Prometheus metrics (/metrics) ────────────────────────────────────────────
+try:
+    from prometheus_fastapi_instrumentator import Instrumentator
+    Instrumentator(
+        should_group_status_codes=True,
+        should_ignore_untemplated=True,
+        should_respect_env_var=False,
+        excluded_handlers=["/metrics", "/health"],
+    ).instrument(app).expose(app, include_in_schema=False, tags=["monitoring"])
+except ImportError:
+    logger.warning("prometheus-fastapi-instrumentator not installed — /metrics unavailable")
+
 # SlowAPI rate-limiter state — must be set before routes are called
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -118,8 +123,10 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 # ── Middleware (order matters: last added = outermost = runs first) ───────────
 # TenantIsolation is innermost (added first)
 app.add_middleware(TenantIsolationMiddleware)
-# ErrorHandler wraps it
+# ErrorHandler wraps TenantIsolation
 app.add_middleware(ErrorHandlerMiddleware)
+# RequestID injects trace ID before ErrorHandler so errors also carry it
+app.add_middleware(RequestIDMiddleware)
 # CORS is outermost (added last) — guarantees headers on ALL responses,
 # including 5xx error responses from ErrorHandlerMiddleware
 app.add_middleware(
@@ -139,7 +146,12 @@ app.include_router(organizations.router)
 app.include_router(oauth.router)       # OAuth 2.0 / OIDC
 app.include_router(mfa.router)         # MFA management
 app.include_router(admin.router)       # Audit logs
-app.include_router(permissions.router) # Direct endpoint permissions
+app.include_router(permissions.router)  # Direct endpoint permissions
+app.include_router(catalogs.router)    # Role & endpoint catalogs, per-org rate limits
+app.include_router(google_auth.router)  # Google OAuth 2.0 social login
+app.include_router(social_auth.router)  # LinkedIn / Facebook / GitHub OAuth
+app.include_router(api_keys.router)    # API key rotation, scoping, usage
+app.include_router(webhooks.router)    # Org webhook subscriptions + delivery log
 
 # ── Static UI ────────────────────────────────────────────────────────────────
 # Registered AFTER all API routers — Route("/{_path:path}") gets Match.FULL but
@@ -151,7 +163,21 @@ app.include_router(permissions.router) # Direct endpoint permissions
 #     it, otherwise fall back to index.html (SPA mode).
 _STATIC_DIR = Path(__file__).parent / "static"
 
-if _STATIC_DIR.exists():
+@app.get("/", include_in_schema=False)
+async def root():
+    index_file = _STATIC_DIR / "index.html"
+    if index_file.is_file():
+        return FileResponse(index_file)
+    return {
+        "name": settings.APP_NAME,
+        "service": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+        "docs": "/docs",
+        "health": "/health",
+    }
+
+
+if (_STATIC_DIR / "index.html").is_file():
     @app.get("/{_path:path}", include_in_schema=False)
     async def serve_spa(_path: str = ""):
         # Resolve the requested path inside the static directory

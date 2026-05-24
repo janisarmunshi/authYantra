@@ -18,11 +18,11 @@ from schemas import (
     ChangePasswordRequest, ForgotPasswordRequest, LoginResponse,
     OrgInviteAccept, OrgSummary, ResetPasswordRequest,
     ResetPasswordVerifyResponse, TokenRefreshRequest, TokenResponse,
-    TokenVerifyRequest, TokenVerifyResponse, UserRegister, UserLogin,
+    TokenVerifyRequest, TokenVerifyResponse, UserProfileUpdate, UserRegister, UserLogin,
     UserResponse,
 )
 from services.audit_service import AuditService
-from services.email_service import send_password_reset_email
+from services.email_service import send_password_reset_email, send_account_locked_email
 from services.mfa_service import MfaService
 from services.rate_limiter import limiter
 from services.token_service import TokenService
@@ -172,6 +172,10 @@ async def login(
             if found.failed_login_attempts >= MAX_FAILED_ATTEMPTS:
                 found.is_locked = True
                 found.locked_until = datetime.utcnow() + timedelta(minutes=LOCKOUT_MINUTES)
+                import asyncio as _asyncio
+                _asyncio.create_task(
+                    send_account_locked_email(found.email, LOCKOUT_MINUTES)
+                )
             await AuditService.log(
                 db, "user.login", status="failure",
                 user_id=found.id, ip_address=ip, user_agent=ua,
@@ -183,6 +187,14 @@ async def login(
     # Check account active
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is deactivated. Contact an administrator.")
+
+    # Check manual admin block — does not auto-expire
+    if getattr(user, "is_blocked", False):
+        reason = getattr(user, "blocked_reason", None)
+        detail = "Account has been blocked by an administrator."
+        if reason:
+            detail += f" Reason: {reason}"
+        raise HTTPException(status_code=403, detail=detail)
 
     # Check lockout
     if user.is_locked:
@@ -415,9 +427,8 @@ async def accept_invite(
     if not user or user.email.lower() != invite.invited_email.lower():
         raise HTTPException(status_code=403, detail="This invite was sent to a different email address")
 
-    is_first = len(await UserService.get_user_memberships(db, user_id)) == 0
     _, error = await UserService.add_user_to_org(
-        db, user_id, invite.org_id, role=invite.role, set_default=is_first,
+        db, user_id, invite.org_id, role=invite.role, set_default=True,
         invited_by=invite.invited_by_user_id, invited_at=invite.created_at,
     )
     if error:
@@ -454,11 +465,15 @@ async def refresh_token(
         raise HTTPException(status_code=401, detail="User not found or deactivated")
 
     token_hash = TokenService.hash_token(token_data.refresh_token)
+    # SELECT FOR UPDATE prevents a concurrent request from using the same token
+    # twice before the first request marks it revoked (token-reuse race condition).
     result = await db.execute(
-        select(RefreshToken).where(
+        select(RefreshToken)
+        .where(
             RefreshToken.token_hash == token_hash,
             RefreshToken.is_revoked == False,
         )
+        .with_for_update()
     )
     db_token = result.scalar_one_or_none()
     if not db_token or db_token.expires_at < datetime.utcnow():
@@ -512,6 +527,66 @@ async def revoke_token(
 
 
 # ---------------------------------------------------------------------------
+# Logout  (Phase 1.4)
+# ---------------------------------------------------------------------------
+
+@router.post("/logout")
+async def logout(
+    token_data: TokenRefreshRequest,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Revoke the supplied refresh token (single-device logout)."""
+    payload = TokenService.verify_access_token(TokenService.get_token_from_header(authorization))
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired access token")
+
+    token_hash = TokenService.hash_token(token_data.refresh_token)
+    result = await db.execute(
+        select(RefreshToken).where(
+            RefreshToken.token_hash == token_hash,
+            RefreshToken.user_id == UUID(payload["sub"]),
+        )
+    )
+    db_token = result.scalar_one_or_none()
+    if db_token:
+        db_token.is_revoked = True
+        await AuditService.log(db, "user.logout", user_id=UUID(payload["sub"]))
+        await db.commit()
+    return {"message": "Logged out successfully"}
+
+
+@router.post("/logout-all")
+async def logout_all(
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Revoke ALL active refresh tokens for the current user (all-device logout)."""
+    payload = TokenService.verify_access_token(TokenService.get_token_from_header(authorization))
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired access token")
+
+    user_id = UUID(payload["sub"])
+    tokens_result = await db.execute(
+        select(RefreshToken).where(
+            RefreshToken.user_id == user_id,
+            RefreshToken.is_revoked == False,
+        )
+    )
+    revoked = 0
+    for t in tokens_result.scalars().all():
+        t.is_revoked = True
+        revoked += 1
+
+    await AuditService.log(
+        db, "user.logout_all", user_id=user_id,
+        details={"tokens_revoked": revoked},
+    )
+    await db.commit()
+    return {"message": f"Logged out from all {revoked} active session(s)"}
+
+
+# ---------------------------------------------------------------------------
 # Profile
 # ---------------------------------------------------------------------------
 
@@ -530,6 +605,78 @@ async def get_current_user(
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
     return user
+
+
+@router.patch("/me", response_model=UserResponse)
+async def update_profile(
+    profile: UserProfileUpdate,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Update the authenticated user's own profile (display name, username, avatar)."""
+    token = TokenService.get_token_from_header(authorization)
+    payload = TokenService.verify_access_token(token) if token else None
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    user = await UserService.get_user_by_id(db, UUID(payload.get("sub")))
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if profile.display_name is not None:
+        user.display_name = profile.display_name
+    if profile.username is not None:
+        user.username = profile.username
+    if profile.avatar_url is not None:
+        user.avatar_url = profile.avatar_url
+
+    await AuditService.log(db, "user.profile_update", user_id=user.id,
+                           resource_type="user", resource_id=str(user.id))
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+@router.delete("/me")
+async def delete_account(
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """
+    Permanently delete the current user's account (GDPR right-to-erasure).
+    Anonymises PII fields and deactivates the account.  Hard deletes are
+    handled by a scheduled cleanup job after a 30-day grace period.
+    """
+    token = TokenService.get_token_from_header(authorization)
+    payload = TokenService.verify_access_token(token) if token else None
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+    user_id = UUID(payload.get("sub"))
+    user = await UserService.get_user_by_id(db, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Anonymise PII — preserve the row for audit-log FK integrity
+    import secrets as _sec
+    anon_suffix = _sec.token_hex(8)
+    user.email = f"deleted_{anon_suffix}@deleted.invalid"
+    user.username = None
+    user.display_name = None
+    user.avatar_url = None
+    user.password_hash = None
+    user.is_active = False
+
+    # Revoke all tokens
+    tokens_result = await db.execute(
+        select(RefreshToken).where(RefreshToken.user_id == user_id, RefreshToken.is_revoked == False)
+    )
+    for t in tokens_result.scalars().all():
+        t.is_revoked = True
+
+    await AuditService.log(db, "user.gdpr_delete", user_id=user_id,
+                           resource_type="user", resource_id=str(user_id))
+    await db.commit()
+    return {"message": "Account deleted. Your personal data has been anonymised."}
 
 
 @router.patch("/me/deactivate")

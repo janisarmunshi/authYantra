@@ -300,6 +300,9 @@ journalctl -u auth-service -f
 - Database connection refused: Check PostgreSQL is running
 - JWT secret too short: Must be at least 32 characters
 
+** how to run**
+backend - uvicorn main:app --host 0.0.0.0 --port 8000 --reload 
+frontend - 
 ## License
 
 © 2024 Your Company. All rights reserved.

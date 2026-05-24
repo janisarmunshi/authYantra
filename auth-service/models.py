@@ -4,8 +4,41 @@ from sqlalchemy import (
     Column, String, Boolean, DateTime, ForeignKey,
     Table, JSON, Index, LargeBinary, Text, Integer, UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import declarative_base, relationship
+from sqlalchemy.types import CHAR, TypeDecorator
+
+
+class UUID(TypeDecorator):
+    """Platform-independent UUID type.
+
+    PostgreSQL uses its native UUID column. SQLite stores the UUID as a
+    32-character hex string so tests can create the schema in memory.
+    """
+
+    impl = CHAR
+    cache_ok = True
+
+    def __init__(self, as_uuid: bool = True):
+        super().__init__()
+        self.as_uuid = as_uuid
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(PG_UUID(as_uuid=self.as_uuid))
+        return dialect.type_descriptor(CHAR(32))
+
+    def process_bind_param(self, value, dialect):
+        if value is None or dialect.name == "postgresql":
+            return value
+        if not isinstance(value, uuid.UUID):
+            value = uuid.UUID(str(value))
+        return value.hex
+
+    def process_result_value(self, value, dialect):
+        if value is None or isinstance(value, uuid.UUID):
+            return value
+        return uuid.UUID(str(value))
 
 Base = declarative_base()
 
@@ -17,6 +50,9 @@ user_roles_table = Table(
     Base.metadata,
     Column("user_id", UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
     Column("role_id", UUID(as_uuid=True), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True),
+    # Composite index for permission resolution queries (user_id → roles)
+    Index("ix_user_roles_user_id", "user_id"),
+    Index("ix_user_roles_role_id", "role_id"),
 )
 
 # Membership privilege ordering (higher = more privileged)
@@ -43,6 +79,8 @@ class Organization(Base):
     is_active = Column(Boolean, default=True)
     mfa_required = Column(Boolean, default=False)
     allowed_email_domains = Column(JSON, default=list)
+    session_timeout_minutes = Column(Integer, default=15, nullable=False)
+    invite_expire_hours = Column(Integer, default=72, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
@@ -73,10 +111,15 @@ class User(Base):
     avatar_url = Column(String(500), nullable=True)
     password_hash = Column(String(255), nullable=True)
     entra_id = Column(String(255), nullable=True)
+    google_id = Column(String(255), nullable=True)
     is_active = Column(Boolean, default=True)
-    is_locked = Column(Boolean, default=False)
+    is_locked = Column(Boolean, default=False)       # auto-lockout from failed logins
     failed_login_attempts = Column(Integer, default=0)
     locked_until = Column(DateTime, nullable=True)
+    is_blocked = Column(Boolean, default=False)      # manual admin block (never auto-expires)
+    blocked_reason = Column(String(255), nullable=True)
+    blocked_at = Column(DateTime, nullable=True)
+    blocked_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     last_login_at = Column(DateTime, nullable=True)
     mfa_enabled = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
@@ -90,11 +133,13 @@ class User(Base):
     sessions = relationship("Session", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
     audit_logs = relationship("AuditLog", back_populates="user", passive_deletes=True)
     endpoint_permissions = relationship("UserEndpointPermission", back_populates="user", cascade="all, delete-orphan", passive_deletes=True, foreign_keys="UserEndpointPermission.user_id")
+    social_connections = relationship("SocialConnection", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
 
     __table_args__ = (
         Index("ix_users_organization_id", "organization_id"),
         Index("ix_users_email", "email"),
         Index("ix_users_entra_id", "entra_id"),
+        Index("ix_users_google_id", "google_id"),
         Index("ix_users_username", "username"),
     )
 
@@ -186,7 +231,9 @@ class RefreshToken(Base):
 
     __table_args__ = (
         Index("ix_refresh_tokens_user_id", "user_id"),
+        Index("ix_refresh_tokens_token_hash", "token_hash"),   # lookup on every authenticated request
         Index("ix_refresh_tokens_expires_at", "expires_at"),
+        Index("ix_refresh_tokens_is_revoked", "is_revoked"),
     )
 
 
@@ -218,6 +265,7 @@ class RegisteredApp(Base):
     oauth_codes = relationship("OAuth2AuthCode", back_populates="app", cascade="all, delete-orphan", passive_deletes=True)
     endpoints = relationship("RegisteredEndpoint", back_populates="application", cascade="all, delete-orphan", passive_deletes=True)
     sso_providers = relationship("ApplicationSSOProvider", back_populates="application", cascade="all, delete-orphan", passive_deletes=True)
+    api_keys = relationship("AppApiKey", back_populates="app", cascade="all, delete-orphan", passive_deletes=True)
 
     __table_args__ = (
         Index("ix_registered_apps_organization_id", "organization_id"),
@@ -280,6 +328,7 @@ class EntraIDSession(Base):
     organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
     state = Column(String(255), nullable=False, unique=True)
     code_verifier = Column(String(255), nullable=False)
+    redirect_uri = Column(String(500), nullable=False, default="")
     user_id = Column(UUID(as_uuid=True), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     expires_at = Column(DateTime, nullable=False)
@@ -288,6 +337,67 @@ class EntraIDSession(Base):
         Index("ix_entra_id_sessions_organization_id", "organization_id"),
         Index("ix_entra_id_sessions_state", "state"),
         Index("ix_entra_id_sessions_expires_at", "expires_at"),
+    )
+
+
+# ---------------------------------------------------------------------------
+class GoogleOAuthSession(Base):
+    """Temporary PKCE state for Google OAuth 2.0 authorization code flow."""
+    __tablename__ = "google_oauth_sessions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    state = Column(String(255), nullable=False, unique=True)
+    code_verifier = Column(String(255), nullable=False)
+    redirect_uri = Column(String(500), nullable=False)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=True)
+    user_id = Column(UUID(as_uuid=True), nullable=True)   # set when linking an existing account
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+
+    __table_args__ = (
+        Index("ix_google_oauth_sessions_state", "state"),
+        Index("ix_google_oauth_sessions_expires_at", "expires_at"),
+    )
+
+
+# ---------------------------------------------------------------------------
+class SocialOAuthSession(Base):
+    """Temporary state token for LinkedIn / Facebook / GitHub OAuth flows."""
+    __tablename__ = "social_oauth_sessions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    provider = Column(String(50), nullable=False)  # linkedin | facebook | github
+    state = Column(String(255), nullable=False, unique=True)
+    redirect_uri = Column(String(500), nullable=False)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=True)
+    user_id = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+
+    __table_args__ = (
+        Index("ix_social_oauth_sessions_state", "state"),
+        Index("ix_social_oauth_sessions_provider", "provider"),
+        Index("ix_social_oauth_sessions_expires_at", "expires_at"),
+    )
+
+
+# ---------------------------------------------------------------------------
+class SocialConnection(Base):
+    """Maps a local user to an external social provider identity."""
+    __tablename__ = "social_connections"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    provider = Column(String(50), nullable=False)          # linkedin | facebook | github
+    provider_user_id = Column(String(255), nullable=False)  # opaque ID from provider
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    user = relationship("User", back_populates="social_connections")
+
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_user_id", name="uq_social_conn_provider_uid"),
+        UniqueConstraint("user_id", "provider", name="uq_social_conn_user_provider"),
+        Index("ix_social_connections_user_id", "user_id"),
     )
 
 
@@ -441,6 +551,192 @@ class OAuth2AuthCode(Base):
     )
 
 
+class RoleCatalog(Base):
+    """A named bundle of roles that can be assigned to a user in one operation."""
+    __tablename__ = "role_catalogs"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(255), nullable=False)
+    description = Column(String(500), nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    entries = relationship("RoleCatalogEntry", back_populates="catalog", cascade="all, delete-orphan", passive_deletes=True)
+
+    __table_args__ = (
+        Index("ix_role_catalogs_org_id", "organization_id"),
+        UniqueConstraint("organization_id", "name", name="uq_role_catalog_org_name"),
+    )
+
+
+class RoleCatalogEntry(Base):
+    """Association between a RoleCatalog and a Role."""
+    __tablename__ = "role_catalog_entries"
+
+    catalog_id = Column(UUID(as_uuid=True), ForeignKey("role_catalogs.id", ondelete="CASCADE"), primary_key=True)
+    role_id = Column(UUID(as_uuid=True), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True)
+    added_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    catalog = relationship("RoleCatalog", back_populates="entries")
+    role = relationship("Role")
+
+    __table_args__ = (Index("ix_role_catalog_entries_catalog_id", "catalog_id"),)
+
+
+class EndpointCatalog(Base):
+    """A named bundle of endpoints for bulk permission assignment."""
+    __tablename__ = "endpoint_catalogs"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(255), nullable=False)
+    description = Column(String(500), nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    entries = relationship("EndpointCatalogEntry", back_populates="catalog", cascade="all, delete-orphan", passive_deletes=True)
+
+    __table_args__ = (
+        Index("ix_endpoint_catalogs_org_id", "organization_id"),
+        UniqueConstraint("organization_id", "name", name="uq_endpoint_catalog_org_name"),
+    )
+
+
+class EndpointCatalogEntry(Base):
+    """Association between an EndpointCatalog and a RegisteredEndpoint with CRUDX flags."""
+    __tablename__ = "endpoint_catalog_entries"
+
+    catalog_id = Column(UUID(as_uuid=True), ForeignKey("endpoint_catalogs.id", ondelete="CASCADE"), primary_key=True)
+    endpoint_id = Column(UUID(as_uuid=True), ForeignKey("registered_endpoints.id", ondelete="CASCADE"), primary_key=True)
+    can_create = Column(Boolean, default=False, nullable=False)
+    can_read = Column(Boolean, default=True, nullable=False)
+    can_update = Column(Boolean, default=False, nullable=False)
+    can_delete = Column(Boolean, default=False, nullable=False)
+    can_execute = Column(Boolean, default=False, nullable=False)
+    added_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    catalog = relationship("EndpointCatalog", back_populates="entries")
+    endpoint = relationship("RegisteredEndpoint")
+
+    __table_args__ = (Index("ix_endpoint_catalog_entries_catalog_id", "catalog_id"),)
+
+
+class OrgRateLimit(Base):
+    """Per-organization rate limit overrides."""
+    __tablename__ = "org_rate_limits"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, unique=True)
+    requests_per_minute: int = Column(Integer, default=100, nullable=False)
+    login_attempts_per_minute: int = Column(Integer, default=5, nullable=False)
+    register_attempts_per_minute: int = Column(Integer, default=10, nullable=False)
+    updated_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (Index("ix_org_rate_limits_org_id", "org_id"),)
+
+
+class OrgWebhook(Base):
+    """
+    Per-org outgoing webhook configuration.
+
+    When a registered event fires, authYantra POSTs a signed JSON payload to
+    the configured URL.  The signature is an HMAC-SHA256 of the request body
+    using `secret`, delivered as the `X-AuthYantra-Signature-256` header.
+
+    event_types: list of event names the webhook subscribes to, e.g.
+      ["user.registered", "user.login.failed", "role.assigned", "org.created"]
+    Set to ["*"] to receive all events.
+    """
+    __tablename__ = "org_webhooks"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    url = Column(String(500), nullable=False)
+    secret_encrypted = Column(Text, nullable=False)   # Fernet-encrypted HMAC secret
+    event_types = Column(JSON, default=list, nullable=False)  # ["*"] or specific events
+    is_active = Column(Boolean, default=True)
+    description = Column(String(255), nullable=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    deliveries = relationship("WebhookDelivery", back_populates="webhook", cascade="all, delete-orphan", passive_deletes=True)
+
+    __table_args__ = (
+        Index("ix_org_webhooks_org_id", "org_id"),
+    )
+
+
+class WebhookDelivery(Base):
+    """Delivery log for a single webhook dispatch attempt."""
+    __tablename__ = "webhook_deliveries"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    webhook_id = Column(UUID(as_uuid=True), ForeignKey("org_webhooks.id", ondelete="CASCADE"), nullable=False)
+    event_type = Column(String(100), nullable=False)
+    payload = Column(JSON, nullable=False)
+    attempt = Column(Integer, default=1, nullable=False)
+    status_code = Column(Integer, nullable=True)
+    response_body = Column(Text, nullable=True)
+    error = Column(Text, nullable=True)
+    delivered_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    webhook = relationship("OrgWebhook", back_populates="deliveries")
+
+    __table_args__ = (
+        Index("ix_webhook_deliveries_webhook_id", "webhook_id"),
+        Index("ix_webhook_deliveries_created_at", "created_at"),
+    )
+
+
+class AppApiKey(Base):
+    """
+    Per-app API keys with rotation support, scoping, expiry, and usage tracking.
+
+    Rotation workflow:
+      1. POST /orgs/{org_id}/apps/{app_id}/api-keys/rotate
+         → creates a new active key, marks the old key as 'rotating' with a grace_expires_at
+      2. Old key remains valid until grace_expires_at (default 24 h)
+      3. After grace period, old key status becomes 'expired'
+
+    status values: active | rotating | expired | revoked
+    """
+    __tablename__ = "app_api_keys"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    app_id = Column(UUID(as_uuid=True), ForeignKey("registered_apps.id", ondelete="CASCADE"), nullable=False)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    key_hash = Column(String(255), nullable=False, unique=True)  # SHA-256 hex of raw key
+    key_prefix = Column(String(12), nullable=False)               # first 12 chars (for identification)
+    name = Column(String(255), nullable=True)                     # human-friendly label
+    # Scoping: list of allowed HTTP methods or endpoint codes
+    allowed_scopes = Column(JSON, default=list, nullable=False)   # e.g. ["GET", "POST"] or endpoint UUIDs
+    status = Column(String(20), nullable=False, default="active") # active | rotating | expired | revoked
+    expires_at = Column(DateTime, nullable=True)                  # None = never expires
+    grace_expires_at = Column(DateTime, nullable=True)            # set during rotation grace period
+    last_used_at = Column(DateTime, nullable=True)
+    request_count = Column(Integer, default=0, nullable=False)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    revoked_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    app = relationship("RegisteredApp", back_populates="api_keys")
+
+    __table_args__ = (
+        Index("ix_app_api_keys_app_id", "app_id"),
+        Index("ix_app_api_keys_key_hash", "key_hash"),
+        Index("ix_app_api_keys_status", "status"),
+    )
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 
@@ -464,4 +760,6 @@ class AuditLog(Base):
         Index("ix_audit_logs_user_id", "user_id"),
         Index("ix_audit_logs_action", "action"),
         Index("ix_audit_logs_created_at", "created_at"),
+        # Composite index for the most common query pattern: org + time range
+        Index("ix_audit_logs_org_created", "org_id", "created_at"),
     )

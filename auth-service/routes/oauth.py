@@ -102,6 +102,7 @@ def _build_id_token(user: User, org_id: Optional[UUID], nonce: Optional[str], cl
 @router.get("/.well-known/openid-configuration", include_in_schema=False)
 async def openid_configuration(request: Request):
     base = str(request.base_url).rstrip("/")
+    alg = settings.EFFECTIVE_JWT_ALGORITHM
     return JSONResponse({
         "issuer": base,
         "authorization_endpoint": f"{base}/oauth/authorize",
@@ -113,7 +114,7 @@ async def openid_configuration(request: Request):
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "client_credentials", "refresh_token"],
         "subject_types_supported": ["public"],
-        "id_token_signing_alg_values_supported": ["HS256"],
+        "id_token_signing_alg_values_supported": [alg],
         "scopes_supported": list(STANDARD_SCOPES),
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
         "claims_supported": ["sub", "iss", "aud", "exp", "iat", "email", "email_verified", "name", "org_id"],
@@ -124,10 +125,14 @@ async def openid_configuration(request: Request):
 @router.get("/.well-known/jwks.json", include_in_schema=False)
 async def jwks():
     """
-    For HS256 we cannot expose a JWKS (symmetric key).
-    Return an empty key set; resource servers must use /oauth/introspect.
+    RS256 mode: expose the public key so resource servers can verify tokens
+    without sharing any secret.
+    HS256 mode (legacy): return empty set — use /oauth/introspect instead.
     """
-    return JSONResponse({"keys": []})
+    from services.token_service import build_jwk
+    jwk = build_jwk()
+    keys = [jwk] if jwk else []
+    return JSONResponse({"keys": keys})
 
 
 # ---------------------------------------------------------------------------
@@ -259,9 +264,11 @@ async def token(
 
     # Verify client secret for confidential clients
     if app.is_confidential:
+        if not app.client_secret_hash:
+            raise HTTPException(status_code=401, detail="Client is confidential but has no configured client_secret")
         if not client_secret:
             raise HTTPException(status_code=401, detail="client_secret required")
-        if not app.client_secret_hash or not _pwd.verify(client_secret, app.client_secret_hash):
+        if not _pwd.verify(client_secret, app.client_secret_hash):
             raise HTTPException(status_code=401, detail="Invalid client_secret")
 
     # ── Authorization Code ────────────────────────────────────────────

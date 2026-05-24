@@ -41,7 +41,13 @@ export function Header({ onMenuClick, title }: HeaderProps) {
 
   const handleLogout = async () => {
     const refresh = localStorage.getItem('refresh_token')
-    if (refresh) { try { await authApi.revokeToken(refresh) } catch {} }
+    if (refresh) {
+      try {
+        await authApi.revokeToken(refresh)
+      } catch {
+        // Continue local logout even if the server-side revoke request fails.
+      }
+    }
     logout()
     navigate('/login')
   }

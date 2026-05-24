@@ -1,0 +1,84 @@
+global:
+  resolve_timeout: 5m
+  # SMTP settings — override with real credentials in .env / secrets
+  smtp_smarthost: 'smtpout.secureserver.net:465'
+  smtp_from: 'alerts@authyantra.app'
+  smtp_auth_username: ''       # ALERTMANAGER_SMTP_USERNAME in env
+  smtp_auth_password: ''       # ALERTMANAGER_SMTP_PASSWORD in env
+  smtp_require_tls: false
+
+# ── Routing ──────────────────────────────────────────────────────────────────
+route:
+  receiver: default-email
+  group_by: ['alertname', 'severity']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+  routes:
+    # Critical alerts — immediate notification
+    - match:
+        severity: critical
+      receiver: critical-email
+      group_wait: 10s
+      repeat_interval: 1h
+
+    # Security alerts — dedicated security channel
+    - match:
+        team: security
+      receiver: security-email
+      repeat_interval: 30m
+
+# ── Inhibition rules — suppress warning when critical already firing ─────────
+inhibit_rules:
+  - source_match:
+      severity: critical
+    target_match:
+      severity: warning
+    equal: ['alertname']
+
+# ── Receivers ────────────────────────────────────────────────────────────────
+receivers:
+  - name: default-email
+    email_configs:
+      - to: 'ops@authyantra.app'
+        send_resolved: true
+        headers:
+          Subject: '[authYantra] {{ .GroupLabels.alertname }} — {{ .Status | toUpper }}'
+        html: |
+          <h3>{{ .GroupLabels.alertname }}</h3>
+          {{ range .Alerts }}
+          <p><b>Summary:</b> {{ .Annotations.summary }}<br>
+          <b>Description:</b> {{ .Annotations.description }}<br>
+          <b>Severity:</b> {{ .Labels.severity }}<br>
+          <b>Started:</b> {{ .StartsAt }}</p>
+          {{ end }}
+
+  - name: critical-email
+    email_configs:
+      - to: 'oncall@authyantra.app'
+        send_resolved: true
+        headers:
+          Subject: '[CRITICAL] authYantra — {{ .GroupLabels.alertname }}'
+        html: |
+          <h2 style="color:red">CRITICAL ALERT</h2>
+          <h3>{{ .GroupLabels.alertname }}</h3>
+          {{ range .Alerts }}
+          <p><b>Summary:</b> {{ .Annotations.summary }}<br>
+          <b>Description:</b> {{ .Annotations.description }}<br>
+          <b>Started:</b> {{ .StartsAt }}</p>
+          {{ end }}
+
+  - name: security-email
+    email_configs:
+      - to: 'security@authyantra.app'
+        send_resolved: true
+        headers:
+          Subject: '[Security] authYantra — {{ .GroupLabels.alertname }}'
+        html: |
+          <h3>Security Alert: {{ .GroupLabels.alertname }}</h3>
+          {{ range .Alerts }}
+          <p><b>Summary:</b> {{ .Annotations.summary }}<br>
+          <b>Description:</b> {{ .Annotations.description }}<br>
+          <b>Started:</b> {{ .StartsAt }}</p>
+          {{ end }}

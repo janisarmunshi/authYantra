@@ -1,26 +1,23 @@
-# Prometheus Configuration
-# Scrapes metrics from all services
-
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
   external_labels:
     monitor: 'authyantra-monitor'
 
-# Alertmanager configuration
+# ── Alertmanager ──────────────────────────────────────────────────────────────
 alerting:
   alertmanagers:
     - static_configs:
-        - targets: []
+        - targets:
+            - alertmanager:9093
 
-# Load rules once and periodically evaluate them
+# ── Alerting rules ────────────────────────────────────────────────────────────
 rule_files:
-  # - "first_rules.yml"
-  # - "second_rules.yml"
+  - "alerting_rules.yml"
 
-# Scrape configurations
+# ── Scrape configs ────────────────────────────────────────────────────────────
 scrape_configs:
-  # Auth Service
+  # Auth Service — FastAPI with prometheus-fastapi-instrumentator
   - job_name: 'auth-service'
     static_configs:
       - targets: ['auth-service:8000']

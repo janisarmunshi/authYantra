@@ -1,5 +1,7 @@
 from functools import lru_cache
 from urllib.parse import quote_plus
+from typing import Any
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +18,17 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     ENV: str = "development"
 
+    @field_validator("DEBUG", mode="before")
+    @classmethod
+    def parse_debug(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"release", "prod", "production"}:
+                return False
+            if normalized in {"debug", "dev", "development"}:
+                return True
+        return value
+
     # ── Database ───────────────────────────────────────────────────────────────
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
@@ -31,10 +44,39 @@ class Settings(BaseSettings):
         )
 
     # ── JWT ────────────────────────────────────────────────────────────────────
+    # Legacy symmetric key — used when JWT_PRIVATE_KEY_B64 is not set (HS256 mode)
     JWT_SECRET_KEY: str = "change-me-in-production-must-be-at-least-32-chars"
-    JWT_ALGORITHM: str = "HS256"
+    JWT_ALGORITHM: str = "HS256"   # overridden automatically to RS256 when keys are set
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+
+    # ── RS256 asymmetric keys (recommended for production) ────────────────────
+    # Generate: openssl genrsa -out priv.pem 2048 && openssl rsa -in priv.pem -pubout -out pub.pem
+    # Encode:   base64 -w0 priv.pem → JWT_PRIVATE_KEY_B64
+    #           base64 -w0 pub.pem  → JWT_PUBLIC_KEY_B64
+    # When both are set the service switches to RS256 automatically; HS256 is
+    # kept as fallback so old tokens remain valid during a rolling deploy.
+    JWT_PRIVATE_KEY_B64: str = ""   # base64-encoded RSA-2048 private key PEM
+    JWT_PUBLIC_KEY_B64: str = ""    # base64-encoded RSA-2048 public key PEM
+    JWT_KEY_ID: str = "v1"          # key ID embedded in token header for rotation
+
+    @property
+    def JWT_PRIVATE_KEY(self) -> str:
+        if not self.JWT_PRIVATE_KEY_B64:
+            return ""
+        import base64 as _b64
+        return _b64.b64decode(self.JWT_PRIVATE_KEY_B64).decode()
+
+    @property
+    def JWT_PUBLIC_KEY(self) -> str:
+        if not self.JWT_PUBLIC_KEY_B64:
+            return ""
+        import base64 as _b64
+        return _b64.b64decode(self.JWT_PUBLIC_KEY_B64).decode()
+
+    @property
+    def EFFECTIVE_JWT_ALGORITHM(self) -> str:
+        return "RS256" if self.JWT_PRIVATE_KEY_B64 else self.JWT_ALGORITHM
 
     # ── Encryption (Fernet — field-level secrets) ──────────────────────────────
     ENCRYPTION_KEY: str = "change-me-in-production-32-chars-key"
@@ -49,6 +91,35 @@ class Settings(BaseSettings):
     ENTRA_ID_CLIENT_ID: str = ""
     ENTRA_ID_CLIENT_SECRET: str = ""
     ENTRA_ID_AUTHORITY: str = "https://login.microsoftonline.com"
+    ENTRA_ID_RESPONSE_TYPE: str = "code"
+    ENTRA_ID_RESPONSE_MODE: str = "query"
+    ENTRA_ID_SCOPE: str = "openid profile email User.Read"
+
+    # ── Google OAuth 2.0 ─────────────────────────────────────────────────────
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    # Override this in .env to match the redirect URI registered in Google Cloud Console
+    GOOGLE_REDIRECT_URI: str = "http://localhost:8000/auth/google/callback"
+    GOOGLE_AUTH_URL: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    GOOGLE_TOKEN_URL: str = "https://oauth2.googleapis.com/token"
+    GOOGLE_USERINFO_URL: str = "https://www.googleapis.com/oauth2/v2/userinfo"
+    GOOGLE_SCOPES: str = "openid email profile"
+    OAUTH_STATE_EXPIRY: int = 600  # 10 minutes
+
+    # ── LinkedIn OAuth 2.0 ────────────────────────────────────────────────────
+    LINKEDIN_CLIENT_ID: str = ""
+    LINKEDIN_CLIENT_SECRET: str = ""
+    LINKEDIN_REDIRECT_URI: str = "http://localhost:8000/auth/social/linkedin/callback"
+
+    # ── Facebook / Meta OAuth 2.0 ─────────────────────────────────────────────
+    FACEBOOK_CLIENT_ID: str = ""
+    FACEBOOK_CLIENT_SECRET: str = ""
+    FACEBOOK_REDIRECT_URI: str = "http://localhost:8000/auth/social/facebook/callback"
+
+    # ── GitHub OAuth 2.0 ──────────────────────────────────────────────────────
+    GITHUB_CLIENT_ID: str = ""
+    GITHUB_CLIENT_SECRET: str = ""
+    GITHUB_REDIRECT_URI: str = "http://localhost:8000/auth/social/github/callback"
 
     # ── Email / SMTP ───────────────────────────────────────────────────────────
     SMTP_HOST: str = "smtpout.secureserver.net"
@@ -70,6 +141,10 @@ class Settings(BaseSettings):
     @property
     def CORS_ORIGINS_LIST(self) -> list[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+
+    # ── Database pool mode ────────────────────────────────────────────────────
+    # "queue" = QueuePool (VPS, long-running service) | "null" = NullPool (PgBouncer/serverless)
+    DB_POOL_MODE: str = "queue"
 
     # ── Password Reset ─────────────────────────────────────────────────────────
     PASSWORD_RESET_EXPIRE_MINUTES: int = 60

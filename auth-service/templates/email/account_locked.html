@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0f172a;">
+  Account temporarily locked
+</h1>
+<p style="margin:0 0 16px;color:#64748b;font-size:14px;line-height:1.6;">
+  Multiple failed login attempts have been detected on your account.
+  For your security, it has been locked for <strong>{{ lockout_minutes }}&nbsp;minutes</strong>.
+</p>
+<p style="margin:0;color:#64748b;font-size:14px;line-height:1.6;">
+  If this was you, please wait and try again. If you did not attempt to log in,
+  we recommend resetting your password immediately.
+</p>
+{% endblock %}
+
+{% block footer_note %}
+  If you have concerns about your account security, contact your administrator.
+{% endblock %}

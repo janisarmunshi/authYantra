@@ -1,0 +1,112 @@
+groups:
+  # ── Auth Service — availability ─────────────────────────────────────────
+  - name: authyantra_availability
+    rules:
+      - alert: AuthServiceDown
+        expr: up{job="auth-service"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "authYantra auth-service is down"
+          description: "The auth-service Prometheus target has been unreachable for more than 1 minute."
+
+      - alert: AuthServiceHighErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{job="auth-service", status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total{job="auth-service"}[5m]))
+          ) > 0.05
+        for: 3m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "authYantra error rate > 5 %"
+          description: "More than 5 % of requests to auth-service are returning 5xx over the last 5 minutes. Current: {{ printf \"%.1f\" $value | humanizePercentage }}."
+
+  # ── Auth Service — latency ───────────────────────────────────────────────
+  - name: authyantra_latency
+    rules:
+      - alert: AuthServiceHighP95Latency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(http_request_duration_seconds_bucket{job="auth-service"}[5m])) by (le)
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "authYantra P95 latency > 2 s"
+          description: "95th-percentile response time is above 2 seconds. Current: {{ $value | humanizeDuration }}."
+
+      - alert: AuthServiceLoginEndpointSlow
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(http_request_duration_seconds_bucket{job="auth-service", handler=~".*/auth/login.*"}[5m])) by (le)
+          ) > 1
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "authYantra login endpoint P95 > 1 s"
+          description: "Login endpoint is slow — potential DB or bcrypt bottleneck."
+
+  # ── Security — failed logins ─────────────────────────────────────────────
+  - name: authyantra_security
+    rules:
+      - alert: HighFailedLoginRate
+        expr: |
+          sum(rate(http_requests_total{job="auth-service", handler=~".*/auth/login.*", status="401"}[5m])) > 10
+        for: 2m
+        labels:
+          severity: warning
+          team: security
+        annotations:
+          summary: "High rate of failed login attempts"
+          description: "More than 10 failed login requests per second over 5 minutes. Possible brute-force attack."
+
+      - alert: HighTokenRefreshFailures
+        expr: |
+          sum(rate(http_requests_total{job="auth-service", handler=~".*/auth/refresh.*", status=~"4.."}[5m])) > 5
+        for: 2m
+        labels:
+          severity: warning
+          team: security
+        annotations:
+          summary: "Elevated token refresh failures"
+          description: "More than 5 failed token refresh requests per second — possible token reuse attack."
+
+  # ── Infrastructure — database ────────────────────────────────────────────
+  - name: authyantra_database
+    rules:
+      - alert: PostgresConnectionPoolSaturation
+        expr: |
+          pg_stat_activity_count{datname="authYantra", state="active"} > 80
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Postgres active connection count is high"
+          description: "More than 80 active connections to authYantra DB. Review connection pool size."
+
+  # ── Infrastructure — memory ──────────────────────────────────────────────
+  - name: authyantra_resources
+    rules:
+      - alert: AuthServiceHighMemory
+        expr: |
+          container_memory_usage_bytes{name="authyantra-auth-service"} > 512 * 1024 * 1024
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "authYantra auth-service memory > 512 MB"
+          description: "Container memory usage has been above 512 MB for 10 minutes."

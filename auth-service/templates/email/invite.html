@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0f172a;">
+  You've been invited
+</h1>
+<p style="margin:0 0 24px;color:#64748b;font-size:14px;line-height:1.6;">
+  You've been invited to join <strong>{{ org_name }}</strong> as a
+  <strong>{{ role }}</strong>. This invite expires in
+  <strong>{{ expires_hours }}&nbsp;hours</strong>.
+</p>
+
+<table cellpadding="0" cellspacing="0" style="margin:0 0 28px;">
+  <tr>
+    <td style="background:{{ brand_color }};border-radius:8px;">
+      <a href="{{ invite_link }}"
+         style="display:inline-block;padding:14px 32px;color:#fff;
+                font-size:15px;font-weight:600;text-decoration:none;">
+        Accept Invitation
+      </a>
+    </td>
+  </tr>
+</table>
+
+<p style="margin:0 0 4px;color:#94a3b8;font-size:12px;">Or copy this link:</p>
+<p style="margin:0;word-break:break-all;">
+  <a href="{{ invite_link }}" style="color:{{ brand_color }};font-size:12px;">{{ invite_link }}</a>
+</p>
+{% endblock %}
+
+{% block footer_note %}
+  If you weren't expecting this invitation, you can safely ignore this email.
+{% endblock %}
