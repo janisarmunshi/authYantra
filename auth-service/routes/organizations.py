@@ -36,6 +36,7 @@ from services.audit_service import AuditService
 from services.crypto_service import encrypt_json, decrypt_json, encrypt, decrypt
 from services.email_service import send_invite_email
 from services.tenant_service import TenantService, WORTHWISE_ORG_ROLES
+from services.token_issuance import assert_user_may_get_tokens
 from services.token_service import TokenService
 from services.user_service import LAST_OWNER_ERROR, UserService
 from services.webhook_service import WebhookService
@@ -132,6 +133,13 @@ async def create_organization(
     """Create a new org. Creator becomes owner. Returns new JWT tokens."""
     user_info = AuthService.verify_and_get_user(authorization)
     _require_admin(user_info)
+
+    # The JWT is stateless: re-check the account before creating anything or
+    # re-minting first-party tokens (R35).
+    creator = (await db.execute(
+        select(User).where(User.id == UUID(user_info["user_id"]))
+    )).scalar_one_or_none()
+    assert_user_may_get_tokens(creator)
 
     try:
         user_id = UUID(user_info["user_id"])

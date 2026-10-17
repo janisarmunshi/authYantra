@@ -104,3 +104,43 @@ async def test_issue_app_tokens_guard(test_db, world, attr, value):
     with pytest.raises(HTTPException) as exc:
         await issue_app_tokens(test_db, app=app, user=user, org_id=org.id)
     assert exc.value.status_code == 403
+
+
+# ── R35 residuals: Entra / Google / social token minting and POST /orgs ──────
+
+@pytest.mark.parametrize("attr,value", DISABLE)
+async def test_entra_tokens_refused_for_disabled_user(test_db, world, attr, value):
+    from fastapi import HTTPException
+    from services.entra_id_service import EntraIDService
+    _, user, _ = world
+    await _disable(test_db, user, attr, value)
+    with pytest.raises(HTTPException) as exc:
+        await EntraIDService.create_tokens_for_entra_user(test_db, user)
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize("attr,value", DISABLE)
+async def test_google_and_social_tokens_refused_for_disabled_user(test_db, world, attr, value):
+    from fastapi import HTTPException
+    from services.google_auth_service import GoogleAuthService
+    from services.social_auth_service import SocialAuthService
+    _, user, _ = world
+    await _disable(test_db, user, attr, value)
+    for svc in (GoogleAuthService, SocialAuthService):
+        with pytest.raises(HTTPException) as exc:
+            await svc.create_tokens(test_db, user)
+        assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize("attr,value", DISABLE)
+async def test_create_org_refused_for_disabled_user(client, test_db, world, attr, value):
+    from sqlalchemy import func, select
+    _, user, org = world
+    hdrs = {"Authorization": "Bearer " + TokenService.create_access_token(user.id, org.id, [])}
+    before = (await test_db.execute(select(func.count()).select_from(Organization))).scalar_one()
+    await _disable(test_db, user, attr, value)
+    r = client.post("/orgs", json={"name": "Sneaky"}, headers=hdrs)
+    assert r.status_code == 403, r.text
+    assert "access_token" not in r.json()
+    after = (await test_db.execute(select(func.count()).select_from(Organization))).scalar_one()
+    assert after == before

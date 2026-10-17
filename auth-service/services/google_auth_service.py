@@ -225,6 +225,8 @@ class GoogleAuthService:
         user: User,
     ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """Create JWT access + refresh tokens for a Google-authenticated user."""
+        from services.token_issuance import assert_user_may_get_tokens  # local: avoid cycles
+        assert_user_may_get_tokens(user)  # never mint for deactivated/blocked users (R32/R35)
         try:
             roles = await UserService.get_user_roles(db, user.id)
             access_token = TokenService.create_access_token(
