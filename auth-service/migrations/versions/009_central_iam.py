@@ -1,0 +1,33 @@
+"""Central IAM: refresh tokens bound to registered apps
+
+Revision ID: 009_central_iam
+Revises: 008_phases1_to_4_enhancements
+Create Date: 2026-10-17 00:00:00.000000
+
+Shared by the central-IAM tasks; each task appends its DDL here.
+"""
+from alembic import op
+import sqlalchemy as sa
+
+revision = "009_central_iam"
+down_revision = "008_phases1_to_4_enhancements"
+branch_labels = None
+depends_on = None
+
+
+def _exec(sql: str) -> None:
+    op.execute(sa.text(sql))
+
+
+def upgrade() -> None:
+    # ── refresh_tokens.app_id ────────────────────────────────────────────────
+    _exec(
+        "ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS app_id UUID "
+        "REFERENCES registered_apps(id) ON DELETE SET NULL"
+    )
+    _exec("CREATE INDEX IF NOT EXISTS ix_refresh_tokens_app_id ON refresh_tokens (app_id)")
+
+
+def downgrade() -> None:
+    _exec("DROP INDEX IF EXISTS ix_refresh_tokens_app_id")
+    op.drop_column("refresh_tokens", "app_id")

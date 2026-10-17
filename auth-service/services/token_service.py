@@ -85,12 +85,21 @@ class TokenService:
         roles: list,
         email: Optional[str] = None,
         aud: Optional[str] = None,
+        *,
+        name: Optional[str] = None,
+        picture: Optional[str] = None,
+        email_verified: bool = False,
+        org_role: Optional[str] = None,
+        permissions: Optional[list] = None,
+        product_admin: bool = False,
+        expires_delta: Optional[timedelta] = None,
     ) -> str:
         """``aud`` should be the OAuth client_id for tokens issued via /oauth/token.
         Omit it (or pass None) for authYantra's own first-party session tokens —
         it defaults to authYantra's own issuer, meaning "audience: authYantra itself".
         """
-        expires_delta = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+        if expires_delta is None:
+            expires_delta = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
         data: Dict[str, Any] = {
             "sub": str(user_id),
             "org_id": str(organization_id) if organization_id else None,
@@ -101,6 +110,18 @@ class TokenService:
         }
         if email:
             data["email"] = email
+        if name:
+            data["name"] = name
+        if picture:
+            data["picture"] = picture
+        if email_verified:
+            data["email_verified"] = True
+        if org_role:
+            data["org_role"] = org_role
+        if permissions is not None:
+            data["permissions"] = permissions
+        if product_admin:
+            data["product_admin"] = True
         return TokenService._create_token(data=data, expires_delta=expires_delta)
 
     @staticmethod

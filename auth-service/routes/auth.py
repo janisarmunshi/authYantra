@@ -55,7 +55,11 @@ def _org_summaries(memberships) -> list[OrgSummary]:
 
 async def _issue_tokens(db: AsyncSession, user: User, org_id) -> tuple[str, str]:
     roles = await UserService.get_user_roles(db, user.id)
-    access_token = TokenService.create_access_token(user.id, org_id, roles)
+    access_token = TokenService.create_access_token(
+        user.id, org_id, roles,
+        name=user.display_name, picture=user.avatar_url,
+        email_verified=bool(user.email_verified),
+    )
     refresh_token = TokenService.create_refresh_token(user.id, org_id)
     db.add(RefreshToken(
         user_id=user.id,
@@ -480,7 +484,11 @@ async def refresh_token(
         raise HTTPException(status_code=401, detail="Refresh token expired or revoked")
 
     roles = await UserService.get_user_roles(db, user.id)
-    new_access = TokenService.create_access_token(user.id, org_id, roles)
+    new_access = TokenService.create_access_token(
+        user.id, org_id, roles,
+        name=user.display_name, picture=user.avatar_url,
+        email_verified=bool(user.email_verified),
+    )
     new_refresh = TokenService.create_refresh_token(user.id, org_id)
 
     db_token.is_revoked = True

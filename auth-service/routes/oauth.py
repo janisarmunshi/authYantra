@@ -107,7 +107,7 @@ async def openid_configuration(request: Request):
     base = str(request.base_url).rstrip("/")
     alg = settings.EFFECTIVE_JWT_ALGORITHM
     return JSONResponse({
-        "issuer": base,
+        "issuer": settings.ISSUER,
         "authorization_endpoint": f"{base}/oauth/authorize",
         "token_endpoint": f"{base}/oauth/token",
         "userinfo_endpoint": f"{base}/oauth/userinfo",
@@ -319,11 +319,16 @@ async def token(
             roles,
             email=user.email,
             aud=app.client_id,
+            name=user.display_name,
+            picture=user.avatar_url,
+            email_verified=bool(user.email_verified),
+            expires_delta=timedelta(seconds=app.access_token_lifetime),
         )
         refresh_tok = TokenService.create_refresh_token(user.id, auth_code.org_id, aud=app.client_id)
 
         db.add(RefreshToken(
             user_id=user.id,
+            app_id=app.id,
             token_hash=TokenService.hash_token(refresh_tok),
             expires_at=datetime.utcnow() + timedelta(seconds=app.refresh_token_lifetime),
         ))
@@ -350,7 +355,8 @@ async def token(
 
         # Issue a token scoped to the app's org, no user subject
         access_tok = TokenService.create_access_token(
-            app.organization_id, app.organization_id, ["service"], aud=app.client_id
+            app.organization_id, app.organization_id, ["service"], aud=app.client_id,
+            expires_delta=timedelta(seconds=app.access_token_lifetime),
         )
         return JSONResponse({
             "access_token": access_tok,
@@ -373,6 +379,8 @@ async def token(
         rt = result.scalar_one_or_none()
         if not rt or rt.expires_at < datetime.utcnow():
             raise HTTPException(status_code=400, detail="Invalid or expired refresh token")
+        if rt.app_id is not None and rt.app_id != app.id:
+            raise HTTPException(status_code=400, detail="refresh token was not issued to this client")
 
         payload = TokenService.verify_refresh_token(refresh_token)
         if not payload:
@@ -390,10 +398,17 @@ async def token(
         # Rotate tokens
         rt.is_revoked = True
         roles = await UserService.get_user_roles(db, user_id)
-        new_access = TokenService.create_access_token(user_id, org_id, roles, email=user.email, aud=app.client_id)
+        new_access = TokenService.create_access_token(
+            user_id, org_id, roles, email=user.email, aud=app.client_id,
+            name=user.display_name,
+            picture=user.avatar_url,
+            email_verified=bool(user.email_verified),
+            expires_delta=timedelta(seconds=app.access_token_lifetime),
+        )
         new_refresh = TokenService.create_refresh_token(user_id, org_id, aud=app.client_id)
         db.add(RefreshToken(
             user_id=user_id,
+            app_id=rt.app_id,
             token_hash=TokenService.hash_token(new_refresh),
             expires_at=datetime.utcnow() + timedelta(seconds=app.refresh_token_lifetime),
         ))
