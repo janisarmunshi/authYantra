@@ -37,7 +37,7 @@ from services.crypto_service import encrypt_json, decrypt_json, encrypt, decrypt
 from services.email_service import send_invite_email
 from services.tenant_service import TenantService, WORTHWISE_ORG_ROLES
 from services.token_service import TokenService
-from services.user_service import UserService
+from services.user_service import LAST_OWNER_ERROR, UserService
 from services.webhook_service import WebhookService
 
 router = APIRouter(tags=["organizations", "apps", "sso"])
@@ -442,7 +442,7 @@ async def remove_member(
     targets = await WebhookService.resolve_app_targets(db, org_id)
     success, error = await UserService.remove_user_from_org(db, user_id, org_id)
     if not success:
-        raise HTTPException(status_code=400, detail=error)
+        raise HTTPException(status_code=409 if error == LAST_OWNER_ERROR else 400, detail=error)
     WebhookService.dispatch_app_event(
         targets, "member.removed", {"org_id": str(org_id), "user_id": str(user_id)})
     return {"message": "Member removed from organization"}

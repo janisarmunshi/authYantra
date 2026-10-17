@@ -701,9 +701,11 @@ async def delete_user(
     if str(user_id) == requester_id:
         raise HTTPException(status_code=400, detail="You cannot delete your own account")
 
-    from services.user_service import UserService
+    from services.user_service import LAST_OWNER_ERROR, UserService
     success, error = await UserService.remove_user_from_org(db, user_id, org_id, delete_user=True)
     if not success:
+        if error == LAST_OWNER_ERROR:
+            raise HTTPException(status_code=409, detail=error)
         raise HTTPException(status_code=404, detail=error or "User not found in this organization")
     return {"message": "User deleted"}
 

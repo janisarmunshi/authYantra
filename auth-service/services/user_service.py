@@ -10,6 +10,11 @@ from typing import Optional, Tuple, List
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
+LAST_OWNER_ERROR = (
+    "Cannot remove the last owner of this organization; transfer ownership first"
+)
+
+
 class UserService:
 
     @staticmethod
@@ -213,6 +218,22 @@ class UserService:
             membership = membership_result.scalar_one_or_none()
             if not membership:
                 return False, "User is not a member of this organization"
+
+            # A tenant org (linked to an app with a role catalog) must keep an
+            # active owner; otherwise it is orphaned in the app (R34).
+            if membership.role == "owner" and membership.is_active:
+                from services.tenant_service import TenantService  # local: avoid cycles
+                if await TenantService.is_tenant_org(db, org_id):
+                    other_owner = (await db.execute(
+                        select(UserOrganization.user_id).where(
+                            UserOrganization.org_id == org_id,
+                            UserOrganization.user_id != user_id,
+                            UserOrganization.role == "owner",
+                            UserOrganization.is_active == True,  # noqa: E712
+                        ).limit(1)
+                    )).first()
+                    if other_owner is None:
+                        return False, LAST_OWNER_ERROR
 
             was_default = membership.is_default
             await db.delete(membership)
