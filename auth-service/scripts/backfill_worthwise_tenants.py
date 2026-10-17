@@ -131,7 +131,9 @@ async def backfill(
         households_by_user.setdefault(user.id, set()).add(str(hid))
     primary_of = {uid: min(hids) for uid, hids in households_by_user.items()}
 
-    # Pass 2: create/link.
+    # Pass 2: create/link. Primaries go first so a secondary org created earlier in
+    # the run is never picked up as the primary by the linked-membership fallback.
+    resolved.sort(key=lambda eu: str(eu[0]["household_id"]) != primary_of[eu[1].id])
     for entry, user in resolved:
         hid = str(entry["household_id"])
         try:

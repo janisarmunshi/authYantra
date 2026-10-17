@@ -156,3 +156,12 @@ def test_validate_entries_rejects_bad_shapes():
         with pytest.raises(ValueError):
             validate_entries(bad)
     assert validate_entries([]) == []
+
+
+async def test_primary_listed_after_secondary_still_gets_primary_slug(test_db, app_auto, new_user):
+    lo, hi = sorted(str(uuid4()) for _ in range(2))
+    secondary, primary = _entry(new_user.email, "S", hi), _entry(new_user.email, "P", lo)
+    result = await backfill(test_db, app=app_auto, entries=[secondary, primary])
+    await test_db.commit()
+    assert (await _org(test_db, result[lo])).slug == f"ww-{new_user.id}"
+    assert (await _org(test_db, result[hi])).slug == f"ww-{new_user.id}-{hi}"
