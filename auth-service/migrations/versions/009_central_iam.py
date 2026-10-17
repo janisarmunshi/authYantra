@@ -27,7 +27,18 @@ def upgrade() -> None:
     )
     _exec("CREATE INDEX IF NOT EXISTS ix_refresh_tokens_app_id ON refresh_tokens (app_id)")
 
+    # ── app_role_permissions ─────────────────────────────────────────────────
+    _exec(
+        "CREATE TABLE IF NOT EXISTS app_role_permissions ("
+        "id UUID PRIMARY KEY, "
+        "app_id UUID NOT NULL REFERENCES registered_apps(id) ON DELETE CASCADE, "
+        "role VARCHAR(50) NOT NULL, "
+        "permissions JSON NOT NULL DEFAULT '[]', "
+        "CONSTRAINT uq_app_role_permissions_app_role UNIQUE (app_id, role))"
+    )
+
 
 def downgrade() -> None:
+    _exec("DROP TABLE IF EXISTS app_role_permissions")
     _exec("DROP INDEX IF EXISTS ix_refresh_tokens_app_id")
     op.drop_column("refresh_tokens", "app_id")

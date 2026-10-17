@@ -31,6 +31,7 @@ from config import get_settings
 from database import get_db_session
 from models import OAuth2AuthCode, RegisteredApp, RefreshToken, User, UserOrganization
 from services.auth_service import AuthService
+from services.permission_service import PermissionService
 from services.token_service import TokenService
 from services.user_service import UserService
 
@@ -313,6 +314,9 @@ async def token(
             raise HTTPException(status_code=400, detail="User not found or inactive")
 
         roles = await UserService.get_user_roles(db, user.id)
+        org_role, permissions, product_admin = await PermissionService.resolve(
+            db, app_id=app.id, user_id=user.id, org_id=auth_code.org_id
+        )
         access_tok = TokenService.create_access_token(
             user.id,
             auth_code.org_id,
@@ -322,6 +326,9 @@ async def token(
             name=user.display_name,
             picture=user.avatar_url,
             email_verified=bool(user.email_verified),
+            org_role=org_role,
+            permissions=permissions,
+            product_admin=product_admin,
             expires_delta=timedelta(seconds=app.access_token_lifetime),
         )
         refresh_tok = TokenService.create_refresh_token(user.id, auth_code.org_id, aud=app.client_id)
@@ -398,11 +405,17 @@ async def token(
         # Rotate tokens
         rt.is_revoked = True
         roles = await UserService.get_user_roles(db, user_id)
+        org_role, permissions, product_admin = await PermissionService.resolve(
+            db, app_id=app.id, user_id=user_id, org_id=org_id
+        )
         new_access = TokenService.create_access_token(
             user_id, org_id, roles, email=user.email, aud=app.client_id,
             name=user.display_name,
             picture=user.avatar_url,
             email_verified=bool(user.email_verified),
+            org_role=org_role,
+            permissions=permissions,
+            product_admin=product_admin,
             expires_delta=timedelta(seconds=app.access_token_lifetime),
         )
         new_refresh = TokenService.create_refresh_token(user_id, org_id, aud=app.client_id)

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from models import (
-    ADMIN_ROLES, RegisteredEndpoint, Role, User,
+    ADMIN_ROLES, AppRolePermission, RegisteredEndpoint, Role, User,
     UserEndpointPermission, UserOrganization, user_roles_table,
 )
 
@@ -148,3 +148,45 @@ async def get_effective_permissions(
             })
 
     return results
+
+
+class PermissionService:
+    """Resolve per-app claims (org role, catalog permissions, product admin) for a user."""
+
+    @staticmethod
+    async def resolve(
+        db: AsyncSession,
+        *,
+        app_id: UUID,
+        user_id: UUID,
+        org_id: Optional[UUID],
+    ) -> tuple[Optional[str], list[str], bool]:
+        from services.auth_service import AuthService  # local import: avoid cycles
+
+        user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+        # product_admin: the super_user role lives in the user's own org, not the accessed org
+        product_admin = False
+        if user is not None and user.organization_id is not None:
+            product_admin = await AuthService.is_super_user(db, user_id, user.organization_id)
+
+        org_role: Optional[str] = None
+        if org_id is not None:
+            org_role = (await db.execute(
+                select(UserOrganization.role).where(
+                    UserOrganization.user_id == user_id,
+                    UserOrganization.org_id == org_id,
+                    UserOrganization.is_active == True,  # noqa: E712
+                )
+            )).scalar_one_or_none()
+
+        permissions: list[str] = []
+        if org_role is not None:
+            perms = (await db.execute(
+                select(AppRolePermission.permissions).where(
+                    AppRolePermission.app_id == app_id,
+                    AppRolePermission.role == org_role,
+                )
+            )).scalar_one_or_none()
+            permissions = list(perms or [])
+
+        return org_role, permissions, product_admin

@@ -239,6 +239,21 @@ class RefreshToken(Base):
 
 
 # ---------------------------------------------------------------------------
+class AppRolePermission(Base):
+    """Per-app catalog: which permissions an org role grants inside one registered app."""
+    __tablename__ = "app_role_permissions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    app_id = Column(UUID(as_uuid=True), ForeignKey("registered_apps.id", ondelete="CASCADE"), nullable=False)
+    role = Column(String(50), nullable=False)
+    permissions = Column(JSON, default=list, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("app_id", "role", name="uq_app_role_permissions_app_role"),
+    )
+
+
+# ---------------------------------------------------------------------------
 class RegisteredApp(Base):
     __tablename__ = "registered_apps"
 

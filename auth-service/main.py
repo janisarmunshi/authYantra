@@ -17,6 +17,7 @@ from middleware import (
     configure_json_logging,
 )
 from routes import auth, health, entra_id, roles, organizations
+from routes import app_roles
 from routes import oauth, mfa, admin, permissions, catalogs, google_auth, social_auth, api_keys, webhooks
 from services.rate_limiter import limiter
 from database import async_engine
@@ -143,6 +144,7 @@ app.include_router(health.router)
 app.include_router(entra_id.router)
 app.include_router(roles.router)
 app.include_router(organizations.router)
+app.include_router(app_roles.router)   # per-app role -> permission catalog
 app.include_router(oauth.router)       # OAuth 2.0 / OIDC
 app.include_router(mfa.router)         # MFA management
 app.include_router(admin.router)       # Audit logs
