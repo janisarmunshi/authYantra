@@ -96,3 +96,36 @@ async def test_switch_org_without_client_id_is_first_party(client, world):
     assert r.status_code == 200, r.text
     p = jwt.get_unverified_claims(r.json()["access_token"])
     assert p["aud"] == settings.ISSUER and p["org_id"] == str(org_b.id)
+
+
+# ── I2: the presented token's audience must be authYantra or the requested app ──
+
+def _app_hdrs(user, org, client_id):
+    return {"Authorization": "Bearer " + TokenService.create_access_token(user.id, org.id, [], aud=client_id)}
+
+
+async def test_switch_org_refuses_token_of_another_app(client, test_db, world):
+    app, user, org_a, org_b, _, _ = world
+    _, other_app = await _platform_app(test_db)
+    test_db.add(AppTenant(app_id=other_app.id, org_id=org_b.id))
+    await test_db.commit()
+    hdrs = _app_hdrs(user, org_a, app.client_id)
+    r = client.post(f"/auth/switch-org/{org_b.id}", json={"client_id": other_app.client_id}, headers=hdrs)
+    assert r.status_code == 403, r.text
+    # an app token cannot be laundered into a first-party token either
+    r = client.post(f"/auth/switch-org/{org_b.id}", headers=hdrs)
+    assert r.status_code == 403, r.text
+
+
+async def test_switch_org_app_token_into_same_app_works(client, world):
+    app, user, org_a, org_b, _, _ = world
+    r = client.post(f"/auth/switch-org/{org_b.id}", json={"client_id": app.client_id},
+                    headers=_app_hdrs(user, org_a, app.client_id))
+    assert r.status_code == 200, r.text
+    assert jwt.get_unverified_claims(r.json()["access_token"])["aud"] == app.client_id
+
+
+async def test_switch_org_first_party_token_into_app_works(client, world):
+    app, _, _, org_b, _, hdrs = world  # hdrs = first-party (aud = ISSUER)
+    r = client.post(f"/auth/switch-org/{org_b.id}", json={"client_id": app.client_id}, headers=hdrs)
+    assert r.status_code == 200, r.text

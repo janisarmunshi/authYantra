@@ -367,6 +367,15 @@ async def switch_org(
     user_id = UUID(payload["sub"])
     client_id = client_id or (body.client_id if body else None)
 
+    # The presented token must be first-party (aud = ISSUER) or already belong to
+    # the app being switched into; a token for app X never mints tokens for app Y
+    # nor first-party tokens (R33).
+    aud = payload.get("aud")
+    auds = set(aud) if isinstance(aud, (list, tuple)) else {aud}
+    allowed = {settings.ISSUER} | ({client_id} if client_id else set())
+    if not auds or not auds <= allowed:
+        raise HTTPException(status_code=403, detail="Token audience not allowed for this switch")
+
     if client_id:
         app = (await db.execute(
             select(RegisteredApp).where(
