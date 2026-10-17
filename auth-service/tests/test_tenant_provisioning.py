@@ -313,3 +313,47 @@ async def test_ordinary_org_still_accepts_any_role(client, test_db):
     h = {"Authorization": "Bearer " + TokenService.create_access_token(owner.id, org.id, [])}
     r = client.post(f"/orgs/{org.id}/members", json={"email": target.email, "role": "developer"}, headers=h)
     assert r.status_code == 200, r.text
+
+
+# ── fix round 1: inactive memberships / orgs ─────────────────────────────────
+
+async def test_deactivated_own_tenant_membership_is_403_not_reused(client, test_db, app_auto, new_user):
+    oid = await TenantService.ensure_tenant_org(test_db, app=app_auto, user=new_user)
+    await test_db.commit()
+    m = (await test_db.execute(select(UserOrganization).where(
+        UserOrganization.user_id == new_user.id, UserOrganization.org_id == oid))).scalar_one()
+    m.is_active = False
+    await test_db.commit()
+
+    with pytest.raises(HTTPException) as exc:
+        await TenantService.ensure_tenant_org(test_db, app=app_auto, user=new_user)
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "no organization for this application"
+
+    r = _authorize(client, app_auto, TokenService.create_access_token(new_user.id, oid, []))
+    assert r.status_code == 403
+    assert r.json()["detail"] == "no organization for this application"
+    assert await _count(test_db, OAuth2AuthCode) == 0
+    assert await _count(test_db, AppTenant) == 1
+
+
+async def test_inactive_linked_org_is_skipped(client, test_db, app_manual, new_user):
+    dead = Organization(id=uuid4(), name="Dead", is_active=False)
+    live = Organization(id=uuid4(), name="Live")
+    test_db.add_all([dead, live])
+    await test_db.commit()
+    test_db.add_all([
+        AppTenant(app_id=app_manual.id, org_id=dead.id),
+        AppTenant(app_id=app_manual.id, org_id=live.id),
+        UserOrganization(user_id=new_user.id, org_id=dead.id, role="owner", is_default=True,
+                         joined_at=_naive_now() - timedelta(days=5)),
+        UserOrganization(user_id=new_user.id, org_id=live.id, role="viewer", joined_at=_naive_now()),
+    ])
+    await test_db.commit()
+    assert await TenantService.ensure_tenant_org(test_db, app=app_manual, user=new_user) == live.id
+    assert not await TenantService.is_linked_member(
+        test_db, app_id=app_manual.id, user_id=new_user.id, org_id=dead.id)
+    # a session scoped to the inactive org is not honoured
+    row = await _code_row(test_db, _authorize(
+        client, app_manual, TokenService.create_access_token(new_user.id, dead.id, [])))
+    assert row.org_id == live.id

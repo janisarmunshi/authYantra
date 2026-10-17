@@ -81,8 +81,10 @@ class TenantService:
         return (await db.execute(
             select(UserOrganization.org_id)
             .join(AppTenant, AppTenant.org_id == UserOrganization.org_id)
+            .join(Organization, Organization.id == UserOrganization.org_id)
             .where(
                 AppTenant.app_id == app_id,
+                Organization.is_active == True,  # noqa: E712
                 UserOrganization.user_id == user_id,
                 UserOrganization.is_active == True,  # noqa: E712
             )
@@ -98,8 +100,10 @@ class TenantService:
         return (await db.execute(
             select(UserOrganization.org_id)
             .join(AppTenant, AppTenant.org_id == UserOrganization.org_id)
+            .join(Organization, Organization.id == UserOrganization.org_id)
             .where(
                 AppTenant.app_id == app_id,
+                Organization.is_active == True,  # noqa: E712
                 AppTenant.org_id == org_id,
                 UserOrganization.user_id == user_id,
                 UserOrganization.is_active == True,  # noqa: E712
@@ -134,6 +138,8 @@ class TenantService:
             return org.id
         except IntegrityError:
             # A concurrent first login won the race; reuse the org it provisioned.
+            # Relies on READ COMMITTED (the Postgres default): after the savepoint
+            # rollback this re-select must see the winner's committed row.
             existing = (await db.execute(
                 select(AppTenant.org_id).where(
                     AppTenant.app_id == app.id,
@@ -142,6 +148,12 @@ class TenantService:
             )).scalar_one_or_none()
             if existing is None:
                 raise
+            # The collision can also be the user's own earlier org whose membership
+            # (or the org itself) was since deactivated: never bind to that.
+            if not await TenantService.is_linked_member(
+                db, app_id=app.id, user_id=user.id, org_id=existing,
+            ):
+                raise HTTPException(status_code=403, detail="no organization for this application")
             logger.info("tenant org for user %s already provisioned concurrently", user.id)
             return existing
 
