@@ -4,6 +4,7 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -15,7 +16,7 @@ from sqlalchemy.orm import selectinload
 from config import get_settings
 from database import get_db_session
 from models import (
-    ApplicationSSOProvider, IdentityProvider, OrgInvite,
+    AppTenant, ApplicationSSOProvider, IdentityProvider, OrgInvite,
     Organization, RegisteredApp, RefreshToken, User,
     UserOrganization,
 )
@@ -190,7 +191,30 @@ async def get_organization(
     org = result.scalar_one_or_none()
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
-    return _org_dict(org)
+    data = _org_dict(org)
+    data["return_to_origins"] = await _return_to_origins(db, org_id)
+    return data
+
+
+async def _return_to_origins(db: AsyncSession, org_id: UUID) -> list[str]:
+    """Sorted, de-duplicated http(s) origins of redirect_uris of active apps linked to the org."""
+    rows = await db.execute(
+        select(RegisteredApp.redirect_uris)
+        .join(AppTenant, AppTenant.app_id == RegisteredApp.id)
+        .where(AppTenant.org_id == org_id, RegisteredApp.is_active.is_(True))
+    )
+    origins: set[str] = set()
+    for (uris,) in rows.all():
+        for uri in uris or []:
+            if not isinstance(uri, str):
+                continue
+            try:
+                parts = urlsplit(uri)
+                if parts.scheme in ("http", "https") and parts.hostname:
+                    origins.add(f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}")
+            except ValueError:
+                continue
+    return sorted(origins)
 
 
 @router.patch("/orgs/{org_id}")
