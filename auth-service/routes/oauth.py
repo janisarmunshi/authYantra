@@ -205,7 +205,7 @@ async def authorize(
 
     user_id = UUID(user_info["user_id"])
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
-    if not user or not user.is_active:
+    if not user or not user.is_active or user.is_blocked:
         raise HTTPException(status_code=401, detail="Invalid token")
 
     # The session's org is honoured only when it is one of this app's tenants and
@@ -324,8 +324,8 @@ async def token(
         # Load user
         user_result = await db.execute(select(User).where(User.id == auth_code.user_id))
         user = user_result.scalar_one_or_none()
-        if not user or not user.is_active:
-            raise HTTPException(status_code=400, detail="User not found or inactive")
+        if not user or not user.is_active or user.is_blocked:
+            raise HTTPException(status_code=400, detail="User not found, inactive or blocked")
 
         scopes = auth_code.scopes or []
         tokens = await issue_app_tokens(db, app=app, user=user, org_id=auth_code.org_id, scopes=scopes)
@@ -381,8 +381,8 @@ async def token(
 
         user_result = await db.execute(select(User).where(User.id == user_id))
         user = user_result.scalar_one_or_none()
-        if not user or not user.is_active:
-            raise HTTPException(status_code=400, detail="User not found")
+        if not user or not user.is_active or user.is_blocked:
+            raise HTTPException(status_code=400, detail="User not found, inactive or blocked")
 
         # Rotate tokens
         rt.is_revoked = True

@@ -27,7 +27,7 @@ from services.email_service import send_password_reset_email, send_account_locke
 from services.mfa_service import MfaService
 from services.rate_limiter import limiter
 from services.tenant_service import TenantService
-from services.token_issuance import issue_app_tokens
+from services.token_issuance import assert_user_may_get_tokens, issue_app_tokens
 from services.token_service import TokenService
 from services.user_service import UserService
 from services.webhook_service import WebhookService
@@ -58,6 +58,7 @@ def _org_summaries(memberships) -> list[OrgSummary]:
 
 
 async def _issue_tokens(db: AsyncSession, user: User, org_id) -> tuple[str, str]:
+    assert_user_may_get_tokens(user)
     roles = await UserService.get_user_roles(db, user.id)
     access_token = TokenService.create_access_token(
         user.id, org_id, roles,
@@ -498,8 +499,8 @@ async def refresh_token(
     org_id = UUID(org_id_raw) if org_id_raw else None
 
     user = await UserService.get_user_by_id(db, user_id)
-    if not user or not user.is_active:
-        raise HTTPException(status_code=401, detail="User not found or deactivated")
+    if not user or not user.is_active or user.is_blocked:
+        raise HTTPException(status_code=401, detail="User not found, deactivated or blocked")
 
     token_hash = TokenService.hash_token(token_data.refresh_token)
     # SELECT FOR UPDATE prevents a concurrent request from using the same token

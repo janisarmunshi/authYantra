@@ -3,12 +3,19 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, Sequence
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import RefreshToken, RegisteredApp, User
 from services.permission_service import PermissionService
 from services.token_service import TokenService
 from services.user_service import UserService
+
+
+def assert_user_may_get_tokens(user: Optional[User]) -> None:
+    """Refuse token issuance to a missing, deactivated or admin-blocked user (R32)."""
+    if user is None or not user.is_active or user.is_blocked:
+        raise HTTPException(status_code=403, detail="Account is deactivated or blocked")
 
 
 async def issue_app_tokens(
@@ -23,7 +30,9 @@ async def issue_app_tokens(
 
     Adds the app-bound ``RefreshToken`` row but never commits; the caller owns
     the transaction. ``scope`` is included in the result only when ``scopes`` is given.
+    Raises 403 when the user is deactivated or blocked.
     """
+    assert_user_may_get_tokens(user)
     roles = await UserService.get_user_roles(db, user.id)
     org_role, permissions, product_admin = await PermissionService.resolve(
         db, app_id=app.id, user_id=user.id, org_id=org_id
