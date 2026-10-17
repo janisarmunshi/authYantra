@@ -31,8 +31,8 @@ from config import get_settings
 from database import get_db_session
 from models import OAuth2AuthCode, RegisteredApp, RefreshToken, User, UserOrganization
 from services.auth_service import AuthService
-from services.permission_service import PermissionService
 from services.tenant_service import TenantService
+from services.token_issuance import issue_app_tokens
 from services.token_service import TokenService
 from services.user_service import UserService
 
@@ -327,47 +327,15 @@ async def token(
         if not user or not user.is_active:
             raise HTTPException(status_code=400, detail="User not found or inactive")
 
-        roles = await UserService.get_user_roles(db, user.id)
-        org_role, permissions, product_admin = await PermissionService.resolve(
-            db, app_id=app.id, user_id=user.id, org_id=auth_code.org_id
-        )
-        access_tok = TokenService.create_access_token(
-            user.id,
-            auth_code.org_id,
-            roles,
-            email=user.email,
-            aud=app.client_id,
-            name=user.display_name,
-            picture=user.avatar_url,
-            email_verified=bool(user.email_verified),
-            org_role=org_role,
-            permissions=permissions,
-            product_admin=product_admin,
-            expires_delta=timedelta(seconds=app.access_token_lifetime),
-        )
-        refresh_tok = TokenService.create_refresh_token(user.id, auth_code.org_id, aud=app.client_id)
-
-        db.add(RefreshToken(
-            user_id=user.id,
-            app_id=app.id,
-            token_hash=TokenService.hash_token(refresh_tok),
-            expires_at=datetime.utcnow() + timedelta(seconds=app.refresh_token_lifetime),
-        ))
+        scopes = auth_code.scopes or []
+        tokens = await issue_app_tokens(db, app=app, user=user, org_id=auth_code.org_id, scopes=scopes)
         await db.commit()
 
-        scopes = auth_code.scopes or []
         id_token = None
         if "openid" in scopes:
             id_token = _build_id_token(user, auth_code.org_id, auth_code.nonce, client_id)
 
-        return JSONResponse({
-            "access_token": access_tok,
-            "token_type": "Bearer",
-            "expires_in": app.access_token_lifetime,
-            "refresh_token": refresh_tok,
-            "scope": " ".join(scopes),
-            **({"id_token": id_token} if id_token else {}),
-        })
+        return JSONResponse({**tokens, **({"id_token": id_token} if id_token else {})})
 
     # ── Client Credentials ────────────────────────────────────────────
     elif grant_type == "client_credentials":
@@ -418,35 +386,9 @@ async def token(
 
         # Rotate tokens
         rt.is_revoked = True
-        roles = await UserService.get_user_roles(db, user_id)
-        org_role, permissions, product_admin = await PermissionService.resolve(
-            db, app_id=app.id, user_id=user_id, org_id=org_id
-        )
-        new_access = TokenService.create_access_token(
-            user_id, org_id, roles, email=user.email, aud=app.client_id,
-            name=user.display_name,
-            picture=user.avatar_url,
-            email_verified=bool(user.email_verified),
-            org_role=org_role,
-            permissions=permissions,
-            product_admin=product_admin,
-            expires_delta=timedelta(seconds=app.access_token_lifetime),
-        )
-        new_refresh = TokenService.create_refresh_token(user_id, org_id, aud=app.client_id)
-        db.add(RefreshToken(
-            user_id=user_id,
-            app_id=app.id,
-            token_hash=TokenService.hash_token(new_refresh),
-            expires_at=datetime.utcnow() + timedelta(seconds=app.refresh_token_lifetime),
-        ))
+        tokens = await issue_app_tokens(db, app=app, user=user, org_id=org_id)
         await db.commit()
-
-        return JSONResponse({
-            "access_token": new_access,
-            "token_type": "Bearer",
-            "expires_in": app.access_token_lifetime,
-            "refresh_token": new_refresh,
-        })
+        return JSONResponse(tokens)
 
     raise HTTPException(status_code=400, detail=f"Unsupported grant_type: {grant_type}")
 

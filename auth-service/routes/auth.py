@@ -4,14 +4,15 @@ from datetime import datetime, timedelta
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Header, Query, Request
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from config import get_settings
 from database import get_db_session
 from models import (
-    OrgInvite, PasswordResetToken, RefreshToken,
+    OrgInvite, PasswordResetToken, RefreshToken, RegisteredApp,
     User, UserOrganization,
 )
 from schemas import (
@@ -25,6 +26,8 @@ from services.audit_service import AuditService
 from services.email_service import send_password_reset_email, send_account_locked_email
 from services.mfa_service import MfaService
 from services.rate_limiter import limiter
+from services.tenant_service import TenantService
+from services.token_issuance import issue_app_tokens
 from services.token_service import TokenService
 from services.user_service import UserService
 
@@ -341,9 +344,15 @@ async def my_orgs(
     return _org_summaries(memberships)
 
 
-@router.post("/switch-org/{org_id}", response_model=TokenResponse)
+class SwitchOrgRequest(BaseModel):
+    client_id: Optional[str] = None
+
+
+@router.post("/switch-org/{org_id}")
 async def switch_org(
     org_id: UUID,
+    body: Optional[SwitchOrgRequest] = Body(None),
+    client_id: Optional[str] = Query(None),
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
@@ -354,6 +363,29 @@ async def switch_org(
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
     user_id = UUID(payload["sub"])
+    client_id = client_id or (body.client_id if body else None)
+
+    if client_id:
+        app = (await db.execute(
+            select(RegisteredApp).where(
+                RegisteredApp.client_id == client_id,
+                RegisteredApp.is_active == True,
+            )
+        )).scalar_one_or_none()
+        if not app:
+            raise HTTPException(status_code=400, detail="Unknown client_id")
+        if not await TenantService.is_linked_member(db, app_id=app.id, user_id=user_id, org_id=org_id):
+            raise HTTPException(
+                status_code=403,
+                detail="You are not an active member of this organization for this application",
+            )
+        user = await UserService.get_user_by_id(db, user_id)
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        tokens = await issue_app_tokens(db, app=app, user=user, org_id=org_id)
+        await db.commit()
+        return tokens
+
     m = await db.execute(
         select(UserOrganization).where(
             UserOrganization.user_id == user_id,
