@@ -116,7 +116,7 @@ async def test_platform_super_user_is_org_admin_everywhere(client, world):
     assert r.status_code == 200, r.text
 
 
-async def test_unset_platform_org_means_no_super_user(test_db, world, monkeypatch, caplog):
+async def test_unset_platform_org_means_no_super_user(test_db, world, monkeypatch):
     _, platform, su, _, _, _ = world
     monkeypatch.setattr(settings, "PLATFORM_ORG_ID", None)
     assert await AuthService.is_super_user(test_db, str(su.id), str(platform.id)) is False

@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import get_settings
 from models import (
-    AppRolePermission, OAuth2AuthCode, Organization, RegisteredApp, Role, UserOrganization,
+    AppRolePermission, AppTenant, OAuth2AuthCode, Organization, RegisteredApp, Role, UserOrganization,
     user_roles_table,
 )
 from routes.oauth import _hash_code
@@ -53,6 +53,8 @@ async def _world(db):
         allowed_grant_types=["authorization_code", "refresh_token"], is_confidential=False,
     )
     db.add(app)
+    await db.commit()
+    db.add(AppTenant(app_id=app.id, org_id=org.id))  # org is a tenant of the app
     await db.commit()
     await seed_catalog(db, app.id)
     return org, app

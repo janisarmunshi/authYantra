@@ -368,7 +368,14 @@ async def token(
         rt = result.scalar_one_or_none()
         if not rt or rt.expires_at < datetime.utcnow():
             raise HTTPException(status_code=400, detail="Invalid or expired refresh token")
-        if rt.app_id is not None and rt.app_id != app.id:
+        if rt.app_id is None:
+            # First-party (console) refresh tokens are never exchangeable for app
+            # tokens; legacy unbound sessions must sign in again (R33).
+            raise HTTPException(
+                status_code=400,
+                detail="invalid_grant: refresh token was not issued to an OAuth client; sign in again",
+            )
+        if rt.app_id != app.id:
             raise HTTPException(status_code=400, detail="refresh token was not issued to this client")
 
         payload = TokenService.verify_refresh_token(refresh_token)
@@ -383,6 +390,14 @@ async def token(
         user = user_result.scalar_one_or_none()
         if not user or not user.is_active or user.is_blocked:
             raise HTTPException(status_code=400, detail="User not found, inactive or blocked")
+
+        # The token's org is honoured only while it is one of this app's tenants
+        # and the user still actively belongs to it; otherwise re-resolve exactly
+        # as /oauth/authorize does (never the platform org, R33).
+        if org_id is None or not await TenantService.is_linked_member(
+            db, app_id=app.id, user_id=user.id, org_id=org_id,
+        ):
+            org_id = await TenantService.ensure_tenant_org(db, app=app, user=user)
 
         # Rotate tokens
         rt.is_revoked = True

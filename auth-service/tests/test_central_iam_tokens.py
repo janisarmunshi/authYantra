@@ -1,7 +1,7 @@
 import os
 import sys
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from jose import jwt
@@ -9,7 +9,7 @@ from jose import jwt
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import get_settings
-from models import OAuth2AuthCode, Organization, RefreshToken, RegisteredApp
+from models import AppTenant, OAuth2AuthCode, Organization, RefreshToken, RegisteredApp, UserOrganization
 from routes.oauth import _hash_code
 from services.token_service import TokenService
 from tests.test_auth import client, test_db  # noqa: F401  (fixtures)
@@ -66,6 +66,8 @@ async def _seed(db, lifetime=900):
         )
         db.add(a)
         apps.append(a)
+    await db.commit()
+    db.add_all([AppTenant(app_id=a.id, org_id=org.id) for a in apps])  # org is a tenant of both
     await db.commit()
     return org, user, apps
 
@@ -149,9 +151,9 @@ async def test_first_party_refresh_rejects_app_bound_token(client, test_db):
     assert r.status_code == 400 and "client" in r.json()["detail"].lower()
 
 
-async def test_unbound_refresh_token_binds_on_first_oauth_rotation(client, test_db):
-    from sqlalchemy import select
-    org, user, (app_a, app_b) = await _seed(test_db)
+async def test_unbound_refresh_token_is_rejected_by_oauth_grant(client, test_db):
+    """R33: a NULL-app (first-party) refresh token is invalid_grant at /oauth/token."""
+    org, user, (app_a, _) = await _seed(test_db)
     raw = TokenService.create_refresh_token(user.id, org.id)
     test_db.add(RefreshToken(
         user_id=user.id, token_hash=TokenService.hash_token(raw), app_id=None,
@@ -162,14 +164,34 @@ async def test_unbound_refresh_token_binds_on_first_oauth_rotation(client, test_
     r = client.post("/oauth/token", data={
         "grant_type": "refresh_token", "refresh_token": raw, "client_id": app_a.client_id,
     })
-    assert r.status_code == 200, r.text
-    new_rt = r.json()["refresh_token"]
-    row = (await test_db.execute(
-        select(RefreshToken).where(RefreshToken.token_hash == TokenService.hash_token(new_rt))
-    )).scalar_one()
-    assert row.app_id == app_a.id
+    assert r.status_code == 400, r.text
+    assert "invalid_grant" in r.json()["detail"]
+    assert "access_token" not in r.json()
+
+
+async def test_app_refresh_token_carrying_platform_org_is_reresolved_to_tenant(client, test_db):
+    """R33: an app-bound refresh token whose org is not a linked tenant is re-resolved."""
+    from tests.test_tenant_provisioning import _new_user, _platform_app
+    platform, app = await _platform_app(test_db)
+    user = await _new_user(test_db, email="legacy@example.com")
+    test_db.add(UserOrganization(user_id=user.id, org_id=platform.id, role="member"))
+    await test_db.commit()
+    raw = TokenService.create_refresh_token(user.id, platform.id, aud=app.client_id)
+    test_db.add(RefreshToken(
+        user_id=user.id, token_hash=TokenService.hash_token(raw), app_id=app.id,
+        expires_at=datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=1),
+    ))
+    await test_db.commit()
 
     r = client.post("/oauth/token", data={
-        "grant_type": "refresh_token", "refresh_token": new_rt, "client_id": app_b.client_id,
+        "grant_type": "refresh_token", "refresh_token": raw, "client_id": app.client_id,
     })
-    assert r.status_code == 400 and "client" in r.json()["detail"].lower()
+    assert r.status_code == 200, r.text
+    p = jwt.get_unverified_claims(r.json()["access_token"])
+    assert p["org_id"] != str(platform.id)
+    org = await test_db.get(Organization, UUID(p["org_id"]))
+    assert org.slug == f"ww-{user.id}"
+    assert p["org_role"] == "owner"
+    # the rotated refresh token carries the tenant org too
+    p2 = jwt.get_unverified_claims(r.json()["refresh_token"])
+    assert p2["org_id"] == p["org_id"]
