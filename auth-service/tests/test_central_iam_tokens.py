@@ -115,6 +115,7 @@ async def test_expires_in_matches_jwt_exp(client, test_db):
     r2 = client.post("/oauth/token", data={
         "grant_type": "refresh_token", "refresh_token": body["refresh_token"], "client_id": app_a.client_id,
     })
+    assert r2.status_code == 200, r2.text
     b2 = r2.json()
     p2 = jwt.get_unverified_claims(b2["access_token"])
     assert b2["expires_in"] == 1234 == p2["exp"] - p2["iat"]
@@ -131,3 +132,44 @@ async def test_refresh_token_row_bound_to_app(client, test_db):
 
 def test_discovery_issuer_is_fixed_setting(client):
     assert client.get("/.well-known/openid-configuration").json()["issuer"] == settings.ISSUER
+
+
+async def test_first_party_refresh_rejects_app_bound_token(client, test_db):
+    org, user, (app_a, app_b) = await _seed(test_db)
+    r = await _auth_code_exchange(client, test_db, org, user, app_a)
+    assert r.status_code == 200, r.text
+    rt_a = r.json()["refresh_token"]
+
+    r = client.post("/auth/token/refresh", json={"refresh_token": rt_a})
+    assert r.status_code == 400 and "/oauth/token" in r.json()["detail"]
+
+    r = client.post("/oauth/token", data={
+        "grant_type": "refresh_token", "refresh_token": rt_a, "client_id": app_b.client_id,
+    })
+    assert r.status_code == 400 and "client" in r.json()["detail"].lower()
+
+
+async def test_unbound_refresh_token_binds_on_first_oauth_rotation(client, test_db):
+    from sqlalchemy import select
+    org, user, (app_a, app_b) = await _seed(test_db)
+    raw = TokenService.create_refresh_token(user.id, org.id)
+    test_db.add(RefreshToken(
+        user_id=user.id, token_hash=TokenService.hash_token(raw), app_id=None,
+        expires_at=datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=1),
+    ))
+    await test_db.commit()
+
+    r = client.post("/oauth/token", data={
+        "grant_type": "refresh_token", "refresh_token": raw, "client_id": app_a.client_id,
+    })
+    assert r.status_code == 200, r.text
+    new_rt = r.json()["refresh_token"]
+    row = (await test_db.execute(
+        select(RefreshToken).where(RefreshToken.token_hash == TokenService.hash_token(new_rt))
+    )).scalar_one()
+    assert row.app_id == app_a.id
+
+    r = client.post("/oauth/token", data={
+        "grant_type": "refresh_token", "refresh_token": new_rt, "client_id": app_b.client_id,
+    })
+    assert r.status_code == 400 and "client" in r.json()["detail"].lower()

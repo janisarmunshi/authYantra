@@ -482,6 +482,11 @@ async def refresh_token(
     db_token = result.scalar_one_or_none()
     if not db_token or db_token.expires_at < datetime.utcnow():
         raise HTTPException(status_code=401, detail="Refresh token expired or revoked")
+    if db_token.app_id is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="refresh token belongs to an OAuth client; refresh it via /oauth/token",
+        )
 
     roles = await UserService.get_user_roles(db, user.id)
     new_access = TokenService.create_access_token(

@@ -408,7 +408,7 @@ async def token(
         new_refresh = TokenService.create_refresh_token(user_id, org_id, aud=app.client_id)
         db.add(RefreshToken(
             user_id=user_id,
-            app_id=rt.app_id,
+            app_id=app.id,
             token_hash=TokenService.hash_token(new_refresh),
             expires_at=datetime.utcnow() + timedelta(seconds=app.refresh_token_lifetime),
         ))
