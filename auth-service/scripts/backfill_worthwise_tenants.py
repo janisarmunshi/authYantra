@@ -7,14 +7,17 @@ Run from auth-service/ on the VPS with the production venv:
 ``households.json`` is a list of ``{"owner_email", "household_id", "household_name"}``.
 --client-id defaults to $AUTHYANTRA_WORTHWISE_CLIENT_ID.
 
-Per owner (entries are processed in file order):
-  * the FIRST household gets the owner's auto-provision org (slug ``ww-<user_id>``,
-    ``provisioned_for_user_id = user.id``); an existing ``ww-<user_id>`` org or an existing linked
-    active membership is reused rather than duplicated;
-  * each ADDITIONAL household gets its own org, slug ``ww-<user_id>-<n>`` (n = 2, 3, ...), named
-    after the household, owner membership, ``app_tenants`` row with no provisioned user.
+Per owner (entries are grouped by owner first; input order never matters):
+  * the PRIMARY household is the owner's entry with the lowest ``household_id`` (string sort),
+    chosen before any entry is processed, so a failed entry or a reordered file cannot change it.
+    It gets the owner's auto-provision org (slug ``ww-<user_id>``, ``provisioned_for_user_id =
+    user.id``); an existing ``ww-<user_id>`` org or an existing linked active membership is reused
+    rather than duplicated;
+  * every other household gets its own org keyed by the household: slug
+    ``ww-<user_id>-<household_id>``, named after the household, owner membership, ``app_tenants``
+    row with no provisioned user.
 
-Idempotent by slug: a re-run creates nothing and prints the same map. Stdout is the JSON map
+Idempotent by slug: a re-run (in any order) creates nothing and prints the same map. Stdout is the JSON map
 ``{household_id: org_id}``; diagnostics go to stderr. Everything is committed once at the end
 (each entry runs in a savepoint, so a failing entry rolls back only itself). Exit 1 if any entry
 failed.
@@ -64,13 +67,14 @@ async def _ensure_owner_membership(db: AsyncSession, *, org_id: UUID, user_id: U
 
 
 async def _org_for_entry(
-    db: AsyncSession, *, app: RegisteredApp, user: User, index: int, name: str
+    db: AsyncSession, *, app: RegisteredApp, user: User, primary: bool, household_id: str, name: str
 ) -> UUID:
-    if index == 0:
+    if primary:
         slug = f"ww-{user.id}"
         existing = await _org_by_slug(db, slug)
         if existing is not None:
             org_id = existing.id
+            await _ensure_owner_membership(db, org_id=org_id, user_id=user.id)
         else:
             org_id = await TenantService._find_linked_membership_org(db, app_id=app.id, user_id=user.id)
             if org_id is None:
@@ -80,7 +84,7 @@ async def _org_for_entry(
         await _ensure_link(db, app=app, org_id=org_id, provisioned_for=user.id)
         return org_id
 
-    slug = f"ww-{user.id}-{index + 1}"
+    slug = f"ww-{user.id}-{household_id}"
     existing = await _org_by_slug(db, slug)
     if existing is not None:
         org_id = existing.id
@@ -106,30 +110,49 @@ async def backfill(
     """
     errors = errors if errors is not None else []
     result: dict[str, str] = {}
-    seen_per_user: dict[UUID, int] = {}
+
+    # Pass 1: resolve owners and pick each owner's primary household (lowest id) up front.
+    resolved: list[tuple[dict, User]] = []
+    households_by_user: dict[UUID, set[str]] = {}
     for entry in entries:
-        email = entry.get("owner_email")
-        hid = entry.get("household_id")
-        label = f"household {hid} ({email})"
+        email, hid = entry.get("owner_email"), entry.get("household_id")
         try:
             if not email or not hid:
                 raise ValueError("owner_email and household_id are required")
-            if hid in result:
-                raise ValueError("duplicate household_id in input")
             user = (await db.execute(
                 select(User).where(func.lower(User.email) == email.strip().lower())
             )).scalar_one_or_none()
             if user is None:
                 raise LookupError(f"no authYantra user with email {email!r}")
-            name = entry.get("household_name") or user.display_name or email.split("@", 1)[0]
-            index = seen_per_user.get(user.id, 0)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"household {hid} ({email}): {exc}")
+            continue
+        resolved.append((entry, user))
+        households_by_user.setdefault(user.id, set()).add(str(hid))
+    primary_of = {uid: min(hids) for uid, hids in households_by_user.items()}
+
+    # Pass 2: create/link.
+    for entry, user in resolved:
+        hid = str(entry["household_id"])
+        try:
+            if hid in result:
+                raise ValueError("duplicate household_id in input")
+            name = entry.get("household_name") or user.display_name or user.email.split("@", 1)[0]
             async with db.begin_nested():
-                org_id = await _org_for_entry(db, app=app, user=user, index=index, name=name)
-            seen_per_user[user.id] = index + 1
+                org_id = await _org_for_entry(
+                    db, app=app, user=user, primary=hid == primary_of[user.id],
+                    household_id=hid, name=name)
             result[hid] = str(org_id)
         except Exception as exc:  # noqa: BLE001 - report and continue with the other entries
-            errors.append(f"{label}: {exc}")
+            errors.append(f"household {hid} ({entry['owner_email']}): {exc}")
     return result
+
+
+def validate_entries(data) -> list[dict]:
+    if not isinstance(data, list) or not all(isinstance(e, dict) for e in data):
+        raise ValueError("input must be a JSON list of objects "
+                         "{owner_email, household_id, household_name}")
+    return data
 
 
 async def main(client_id: str, entries: list[dict]) -> int:
@@ -163,6 +186,10 @@ if __name__ == "__main__":
     if not args.client_id:
         print("[ERROR] Provide --client-id or set AUTHYANTRA_WORTHWISE_CLIENT_ID", file=sys.stderr)
         sys.exit(1)
-    with open(args.input, encoding="utf-8") as fh:
-        data = json.load(fh)
+    try:
+        with open(args.input, encoding="utf-8") as fh:
+            data = validate_entries(json.load(fh))
+    except (OSError, ValueError) as exc:  # includes json.JSONDecodeError
+        print(f"[ERROR] {args.input}: {exc}", file=sys.stderr)
+        sys.exit(1)
     sys.exit(asyncio.run(main(args.client_id, data)))

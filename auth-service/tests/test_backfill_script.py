@@ -40,12 +40,13 @@ async def test_one_household_creates_ww_org_with_link_and_membership(test_db, ap
 
 
 async def test_two_households_get_numbered_slugs_and_names(test_db, app_auto, new_user):
-    e1, e2, e3 = (_entry(new_user.email, n) for n in ("First", "Second", "Third"))
+    ids = sorted(str(uuid4()) for _ in range(3))
+    e1, e2, e3 = (_entry(new_user.email, n, h) for n, h in zip(("First", "Second", "Third"), ids))
     result = await backfill(test_db, app=app_auto, entries=[e1, e2, e3])
     await test_db.commit()
 
     orgs = [await _org(test_db, result[e["household_id"]]) for e in (e1, e2, e3)]
-    assert [o.slug for o in orgs] == [f"ww-{new_user.id}", f"ww-{new_user.id}-2", f"ww-{new_user.id}-3"]
+    assert [o.slug for o in orgs] == [f"ww-{new_user.id}", f"ww-{new_user.id}-{e2['household_id']}", f"ww-{new_user.id}-{e3['household_id']}"]
     assert [o.name for o in orgs] == ["First", "Second", "Third"]
     links = {l.org_id: l for l in (await test_db.execute(select(AppTenant))).scalars()}
     assert links[orgs[0].id].provisioned_for_user_id == new_user.id
@@ -82,10 +83,76 @@ async def test_unknown_email_is_reported_and_others_succeed(test_db, app_auto, n
 async def test_existing_auto_provisioned_org_is_reused_for_first_household(test_db, app_auto, new_user):
     existing = await TenantService.ensure_tenant_org(test_db, app=app_auto, user=new_user)
     await test_db.commit()
-    e1, e2 = _entry(new_user.email, "First"), _entry(new_user.email, "Second")
+    ids = sorted(str(uuid4()) for _ in range(2))
+    e1, e2 = _entry(new_user.email, "First", ids[0]), _entry(new_user.email, "Second", ids[1])
     result = await backfill(test_db, app=app_auto, entries=[e1, e2])
     await test_db.commit()
     assert result[e1["household_id"]] == str(existing)
     assert (await _org(test_db, existing)).name == "new.user"  # not renamed
-    assert (await _org(test_db, result[e2["household_id"]])).slug == f"ww-{new_user.id}-2"
+    assert (await _org(test_db, result[e2["household_id"]])).slug == f"ww-{new_user.id}-{e2['household_id']}"
     assert await _count(test_db, AppTenant) == 2
+
+
+async def test_reordered_rerun_returns_identical_map(test_db, app_auto, new_user):
+    a, b = (_entry(new_user.email, n) for n in ("A", "B"))
+    first = await backfill(test_db, app=app_auto, entries=[a, b])
+    await test_db.commit()
+    before = (await _count(test_db, Organization), await _count(test_db, AppTenant),
+              await _count(test_db, UserOrganization))
+    second = await backfill(test_db, app=app_auto, entries=[b, a])
+    await test_db.commit()
+    assert first == second
+    assert (await _count(test_db, Organization), await _count(test_db, AppTenant),
+            await _count(test_db, UserOrganization)) == before
+    primary = min(a["household_id"], b["household_id"])
+    assert (await _org(test_db, first[primary])).slug == f"ww-{new_user.id}"
+
+
+async def test_unknown_primary_owner_does_not_block_others(test_db, app_auto, new_user):
+    bad = _entry("nobody@example.com", hid="00000000-0000-0000-0000-000000000000")
+    good = _entry(new_user.email)
+    errors = []
+    result = await backfill(test_db, app=app_auto, entries=[bad, good], errors=errors)
+    assert list(result) == [good["household_id"]] and len(errors) == 1
+
+
+async def test_failed_primary_does_not_hand_its_slot_to_secondary(test_db, app_auto, new_user, monkeypatch):
+    import scripts.backfill_worthwise_tenants as mod
+    ids = sorted(str(uuid4()) for _ in range(2))
+    p, s = _entry(new_user.email, "P", ids[0]), _entry(new_user.email, "S", ids[1])
+    real = mod._org_for_entry
+
+    async def flaky(db, **kw):
+        if kw["primary"]:
+            raise RuntimeError("boom")
+        return await real(db, **kw)
+
+    monkeypatch.setattr(mod, "_org_for_entry", flaky)
+    errors = []
+    result = await backfill(test_db, app=app_auto, entries=[s, p], errors=errors)
+    await test_db.commit()
+    assert list(result) == [s["household_id"]] and len(errors) == 1
+    assert (await _org(test_db, result[s["household_id"]])).slug == f"ww-{new_user.id}-{ids[1]}"
+    assert await mod._org_by_slug(test_db, f"ww-{new_user.id}") is None
+
+
+async def test_existing_primary_org_gets_owner_membership_ensured(test_db, app_auto, new_user):
+    org = Organization(id=uuid4(), name="Pre", slug=f"ww-{new_user.id}")
+    test_db.add(org)
+    await test_db.commit()
+    e = _entry(new_user.email)
+    result = await backfill(test_db, app=app_auto, entries=[e])
+    await test_db.commit()
+    assert result[e["household_id"]] == str(org.id)
+    m = (await test_db.execute(select(UserOrganization).where(
+        UserOrganization.org_id == org.id, UserOrganization.user_id == new_user.id))).scalar_one()
+    assert m.role == "owner"
+
+
+def test_validate_entries_rejects_bad_shapes():
+    import pytest
+    from scripts.backfill_worthwise_tenants import validate_entries
+    for bad in ({"a": 1}, ["x"], "s", None):
+        with pytest.raises(ValueError):
+            validate_entries(bad)
+    assert validate_entries([]) == []
