@@ -298,6 +298,9 @@ class RegisteredApp(Base):
     # their own org auto-provisioned on /oauth/authorize (see TenantService).
     auto_provision_org = Column(Boolean, default=False, nullable=False)
     logo_url = Column(String(500), nullable=True)
+    # App-level lifecycle webhooks (member/user/org events); secret is Fernet-encrypted.
+    webhook_url = Column(String(500), nullable=True)
+    webhook_secret_encrypted = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 

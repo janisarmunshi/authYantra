@@ -12,15 +12,16 @@ import hashlib
 import hmac
 import json
 import logging
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import UUID
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models import OrgWebhook, WebhookDelivery
+from models import AppTenant, OrgWebhook, RegisteredApp, UserOrganization, WebhookDelivery
 from services.crypto_service import decrypt as crypto_decrypt
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,123 @@ class WebhookService:
                     payload=payload,
                 )
             )
+
+    @staticmethod
+    async def resolve_app_targets(db: AsyncSession, org_id: UUID) -> List[Tuple[UUID, str, str]]:
+        """(app_id, url, decrypted_secret) for each active app linked to org_id with a webhook.
+
+        Call this BEFORE a change that may cascade-delete the app_tenants rows
+        (org deletion, removal of the last member), then dispatch after commit.
+        """
+        result = await db.execute(
+            select(RegisteredApp)
+            .join(AppTenant, AppTenant.app_id == RegisteredApp.id)
+            .where(
+                AppTenant.org_id == org_id,
+                RegisteredApp.is_active == True,
+                RegisteredApp.webhook_url.is_not(None),
+                RegisteredApp.webhook_url != "",
+            )
+        )
+        targets: List[Tuple[UUID, str, str]] = []
+        for app in result.scalars().all():
+            try:
+                secret = crypto_decrypt(app.webhook_secret_encrypted)
+            except Exception:
+                logger.warning("Could not decrypt webhook secret for app %s — skipping", app.id)
+                continue
+            targets.append((app.id, app.webhook_url, secret))
+        return targets
+
+    @staticmethod
+    def dispatch_app_event(
+        targets: List[Tuple[UUID, str, str]], event_type: str, payload: Dict[str, Any]
+    ) -> None:
+        """Schedule background delivery of an app event to pre-resolved targets."""
+        for app_id, url, secret in targets:
+            asyncio.create_task(
+                WebhookService._deliver_app(
+                    app_id=app_id, url=url, secret=secret,
+                    event_type=event_type, payload=payload,
+                )
+            )
+
+    @staticmethod
+    async def fire_app_event(
+        db: AsyncSession, org_id: UUID, event_type: str, payload: Dict[str, Any]
+    ) -> None:
+        """Notify every active app linked to org_id that has a webhook_url."""
+        targets = await WebhookService.resolve_app_targets(db, org_id)
+        WebhookService.dispatch_app_event(targets, event_type, payload)
+
+    @staticmethod
+    async def resolve_user_targets(
+        db: AsyncSession, user_id: UUID
+    ) -> List[Tuple[UUID, str, str]]:
+        """Targets for every org the user is an active member of (one entry per org/app link)."""
+        result = await db.execute(
+            select(UserOrganization.org_id).where(
+                UserOrganization.user_id == user_id,
+                UserOrganization.is_active == True,
+            )
+        )
+        targets: List[Tuple[UUID, str, str]] = []
+        for org_id in result.scalars().all():
+            targets.extend(await WebhookService.resolve_app_targets(db, org_id))
+        return targets
+
+    @staticmethod
+    async def _post_with_retry(
+        url: str,
+        make_request: Callable[[], Tuple[bytes, Dict[str, str]]],
+        attempt: int = 1,
+    ) -> None:
+        """POST with retry/backoff. make_request is called per attempt (fresh timestamp/signature)."""
+        body, headers = make_request()
+        status_code = error = None
+        ok = False
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.post(url, content=body, headers=headers)
+            status_code = resp.status_code
+            ok = resp.is_success
+        except Exception as exc:
+            error = str(exc)[:500]
+        if not ok:
+            logger.warning("Webhook delivery failed (attempt %d) for %s: %s",
+                           attempt, url, error or f"HTTP {status_code}")
+            if attempt < MAX_RETRIES:
+                await asyncio.sleep(RETRY_DELAYS[attempt - 1])
+                await WebhookService._post_with_retry(url, make_request, attempt + 1)
+
+    @staticmethod
+    async def _deliver_app(
+        app_id: UUID,
+        url: str,
+        secret: str,
+        event_type: str,
+        payload: Dict[str, Any],
+        attempt: int = 1,
+    ) -> None:
+        """Deliver an app-level event. Signs f"{ts}." + body; writes no WebhookDelivery rows."""
+        full_payload = {
+            "event": event_type,
+            "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+            "data": payload,
+        }
+        body = json.dumps(full_payload, default=str).encode()
+
+        def make_request() -> Tuple[bytes, Dict[str, str]]:
+            ts = str(int(time.time()))
+            signature = WebhookService._sign_payload(secret, f"{ts}.".encode() + body)
+            return body, {
+                "Content-Type": "application/json",
+                "X-AuthYantra-Event": event_type,
+                "X-AuthYantra-Timestamp": ts,
+                "X-AuthYantra-Signature-256": f"sha256={signature}",
+            }
+
+        await WebhookService._post_with_retry(url, make_request, attempt)
 
     @staticmethod
     async def _deliver(

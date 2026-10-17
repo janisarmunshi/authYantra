@@ -37,6 +37,7 @@ from services.email_service import send_invite_email
 from services.tenant_service import TenantService, WORTHWISE_ORG_ROLES
 from services.token_service import TokenService
 from services.user_service import UserService
+from services.webhook_service import WebhookService
 
 router = APIRouter(tags=["organizations", "apps", "sso"])
 settings = get_settings()
@@ -88,6 +89,8 @@ def _app_dict(app: RegisteredApp) -> dict:
         "refresh_token_lifetime": app.refresh_token_lifetime or 604800,
         "is_active": app.is_active,
         "is_confidential": app.is_confidential if app.is_confidential is not None else True,
+        "webhook_url": app.webhook_url,
+        "has_webhook_secret": bool(app.webhook_secret_encrypted),
         "created_at": app.created_at,
         "updated_at": app.updated_at,
     }
@@ -271,9 +274,12 @@ async def delete_organization(
     org = result.scalar_one_or_none()
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
+    # Resolve before delete: the cascade removes the app_tenants links.
+    targets = await WebhookService.resolve_app_targets(db, org_id)
     try:
         await db.delete(org)
         await db.commit()
+        WebhookService.dispatch_app_event(targets, "org.deleted", {"org_id": str(org_id)})
         return {"message": "Organization deleted"}
     except Exception as e:
         await db.rollback()
@@ -370,10 +376,13 @@ async def update_membership(
     if not membership:
         raise HTTPException(status_code=404, detail="Membership not found")
 
+    was_active = membership.is_active
+    role_changed = data.role is not None and data.role != membership.role
     if data.role is not None:
         membership.role = data.role
     if data.is_active is not None:
         membership.is_active = data.is_active
+    deactivated = was_active and data.is_active is False
 
     await AuditService.log(
         db, "org.membership_updated", org_id=org_id, user_id=UUID(user_info["user_id"]),
@@ -381,6 +390,14 @@ async def update_membership(
         details={"new_role": data.role, "is_active": data.is_active},
     )
     await db.commit()
+    if deactivated:
+        # Access is gone either way, so a deactivation is a removal for the app.
+        await WebhookService.fire_app_event(
+            db, org_id, "member.removed", {"org_id": str(org_id), "user_id": str(user_id)})
+    elif role_changed and membership.is_active:
+        await WebhookService.fire_app_event(
+            db, org_id, "member.role_changed",
+            {"org_id": str(org_id), "user_id": str(user_id), "role": data.role})
     return {"message": "Membership updated"}
 
 
@@ -400,9 +417,13 @@ async def remove_member(
     if not is_super and not is_admin and str(user_id) != requester_id:
         raise HTTPException(status_code=403, detail="Admin access required")
 
+    # Resolve before removal: removing the last member also deletes the org (and its app links).
+    targets = await WebhookService.resolve_app_targets(db, org_id)
     success, error = await UserService.remove_user_from_org(db, user_id, org_id)
     if not success:
         raise HTTPException(status_code=400, detail=error)
+    WebhookService.dispatch_app_event(
+        targets, "member.removed", {"org_id": str(org_id), "user_id": str(user_id)})
     return {"message": "Member removed from organization"}
 
 
@@ -435,6 +456,7 @@ async def block_user(
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
 
+    targets = await WebhookService.resolve_user_targets(db, user_id)
     target.is_blocked = True
     target.blocked_reason = data.reason
     target.blocked_at = datetime.utcnow()
@@ -456,6 +478,7 @@ async def block_user(
         details={"reason": data.reason},
     )
     await db.commit()
+    WebhookService.dispatch_app_event(targets, "user.blocked", {"user_id": str(user_id)})
     return {"message": f"User {user_id} has been blocked"}
 
 
@@ -724,6 +747,10 @@ async def update_app(
         app.is_active = data.is_active
     if data.is_confidential is not None:
         app.is_confidential = data.is_confidential
+    if data.webhook_url is not None:
+        app.webhook_url = data.webhook_url or None   # "" clears it
+    if data.webhook_secret is not None:
+        app.webhook_secret_encrypted = encrypt(data.webhook_secret)
 
     await db.commit()
     await db.refresh(app)

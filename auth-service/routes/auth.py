@@ -30,6 +30,7 @@ from services.tenant_service import TenantService
 from services.token_issuance import issue_app_tokens
 from services.token_service import TokenService
 from services.user_service import UserService
+from services.webhook_service import WebhookService
 
 settings = get_settings()
 router = APIRouter(prefix="/auth", tags=["authentication"])
@@ -701,6 +702,8 @@ async def delete_account(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    targets = await WebhookService.resolve_user_targets(db, user_id)
+
     # Anonymise PII — preserve the row for audit-log FK integrity
     import secrets as _sec
     anon_suffix = _sec.token_hex(8)
@@ -721,6 +724,7 @@ async def delete_account(
     await AuditService.log(db, "user.gdpr_delete", user_id=user_id,
                            resource_type="user", resource_id=str(user_id))
     await db.commit()
+    WebhookService.dispatch_app_event(targets, "user.deleted", {"user_id": str(user_id)})
     return {"message": "Account deleted. Your personal data has been anonymised."}
 
 
@@ -742,6 +746,7 @@ async def deactivate_account(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    targets = await WebhookService.resolve_user_targets(db, user_id)
     user.is_active = False
     # Revoke all refresh tokens
     tokens_result = await db.execute(
@@ -752,6 +757,7 @@ async def deactivate_account(
 
     await AuditService.log(db, "user.deactivated", user_id=user_id, resource_type="user", resource_id=str(user_id))
     await db.commit()
+    WebhookService.dispatch_app_event(targets, "user.deleted", {"user_id": str(user_id)})
     return {"message": "Account deactivated. You have been signed out of all sessions."}
 
 

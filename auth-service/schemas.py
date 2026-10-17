@@ -1,4 +1,5 @@
 from pydantic import BaseModel, EmailStr, Field, field_validator
+from urllib.parse import urlparse
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 from uuid import UUID
@@ -344,6 +345,20 @@ class RegisteredAppUpdate(BaseModel):
     allowed_grant_types: Optional[List[str]] = None
     is_active: Optional[bool] = None
     is_confidential: Optional[bool] = Field(None, description="False for public clients (SPAs using PKCE); True requires client_secret on token exchange")
+    webhook_url: Optional[str] = Field(None, max_length=500, description="https URL for lifecycle events (http allowed only for localhost/127.0.0.1)")
+    webhook_secret: Optional[str] = Field(None, min_length=1, description="Write-only HMAC signing secret for webhook_url")
+
+    @field_validator("webhook_url")
+    @classmethod
+    def _validate_webhook_url(cls, v):
+        if v is None or v == "":
+            return v
+        parsed = urlparse(v)
+        if parsed.scheme == "https" and parsed.hostname:
+            return v
+        if parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1"):
+            return v
+        raise ValueError("webhook_url must be https (http allowed only for localhost/127.0.0.1)")
 
 
 class RegisteredAppResponse(BaseModel):

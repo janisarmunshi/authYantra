@@ -57,8 +57,14 @@ def upgrade() -> None:
         "ON app_tenants (app_id, provisioned_for_user_id)"
     )
 
+    # ── registered_apps app-level webhook ────────────────────────────────────
+    _exec("ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS webhook_url VARCHAR(500) NULL")
+    _exec("ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS webhook_secret_encrypted TEXT NULL")
+
 
 def downgrade() -> None:
+    _exec("ALTER TABLE registered_apps DROP COLUMN IF EXISTS webhook_secret_encrypted")
+    _exec("ALTER TABLE registered_apps DROP COLUMN IF EXISTS webhook_url")
     _exec("DROP INDEX IF EXISTS uq_app_tenants_app_provisioned_user")
     _exec("DROP TABLE IF EXISTS app_tenants")
     _exec("ALTER TABLE registered_apps DROP COLUMN IF EXISTS auto_provision_org")
