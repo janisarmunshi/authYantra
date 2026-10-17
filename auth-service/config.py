@@ -1,6 +1,6 @@
 from functools import lru_cache
 from urllib.parse import quote_plus
-from typing import Any
+from typing import Any, Optional
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -138,6 +138,11 @@ class Settings(BaseSettings):
     # OIDC discovery `issuer`. Resource servers (WorthWise, docParse, ...) hardcode
     # this string and compare it exactly — keep it fixed, not derived per-request.
     ISSUER: str = "http://localhost:8000"
+
+    # PLATFORM_ORG_ID: the organization whose `super_user` role makes a user a
+    # platform super user (console admin on every org, `product_admin` in app
+    # tokens). Unset means nobody is a super user (fail closed).
+    PLATFORM_ORG_ID: Optional[str] = None
     # CORS_ORIGINS: comma-separated list of allowed origins.
     # In production, set explicitly — never use "*".
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"

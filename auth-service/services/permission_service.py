@@ -164,10 +164,10 @@ class PermissionService:
         from services.auth_service import AuthService  # local import: avoid cycles
 
         user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
-        # product_admin: the super_user role lives in the user's own org, not the accessed org
+        # product_admin: platform super user only (super_user role of PLATFORM_ORG_ID, R31)
         product_admin = False
-        if user is not None and user.organization_id is not None:
-            product_admin = await AuthService.is_super_user(db, user_id, user.organization_id)
+        if user is not None:
+            product_admin = await AuthService.is_super_user(db, user_id)
 
         org_role: Optional[str] = None
         if org_id is not None:

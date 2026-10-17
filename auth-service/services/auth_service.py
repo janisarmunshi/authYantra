@@ -1,14 +1,28 @@
 """Authorization and access control service"""
 
+import logging
+
 from typing import Optional, Tuple
 from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from config import get_settings
 from models import User, Organization, Role
 from services.token_service import TokenService
 from sqlalchemy.orm import selectinload
+
+logger = logging.getLogger(__name__)
+_platform_org_warned = False
+
+# Role names with platform meaning; only a platform super user may create,
+# rename to, or assign them (R31).
+RESERVED_ROLE_NAMES = frozenset({"super_user", "admin", "user"})
+
+
+def is_reserved_role_name(name: Optional[str]) -> bool:
+    return bool(name) and name.strip().lower() in RESERVED_ROLE_NAMES
 
 
 class AuthService:
@@ -93,11 +107,25 @@ class AuthService:
     async def is_super_user(
         db: AsyncSession,
         user_id: str,
-        user_org_id: Optional[str],
+        user_org_id: Optional[str] = None,
     ) -> bool:
-        """Check if user has super_user role"""
+        """Platform super user: holds the `super_user` role of settings.PLATFORM_ORG_ID.
+
+        `user_org_id` is accepted for call-site compatibility but never widens the
+        check -- a `super_user` role in any other org (e.g. one a tenant owner
+        created in their own org) grants nothing. PLATFORM_ORG_ID unset => nobody
+        is a super user (fail closed).
+        """
+        global _platform_org_warned
+        platform_org_id = get_settings().PLATFORM_ORG_ID
+        if not platform_org_id:
+            if not _platform_org_warned:
+                _platform_org_warned = True
+                logger.warning("PLATFORM_ORG_ID is not set: no user is treated as a platform super user")
+            return False
         try:
             user_uuid = UUID(user_id) if isinstance(user_id, str) else user_id
+            platform_uuid = UUID(str(platform_org_id))
 
             result = await db.execute(
                 select(User).options(selectinload(User.roles)).where(User.id == user_uuid)
@@ -105,19 +133,10 @@ class AuthService:
             user = result.scalar_one_or_none()
             if not user:
                 return False
-
-            if not user_org_id:
-                return False
-
-            user_org_uuid = UUID(user_org_id) if isinstance(user_org_id, str) else user_org_id
-            super_user_result = await db.execute(
-                select(Role).where(
-                    Role.organization_id == user_org_uuid,
-                    Role.name == "super_user"
-                )
+            return any(
+                r.name == "super_user" and r.organization_id == platform_uuid
+                for r in user.roles
             )
-            super_user_role = super_user_result.scalar_one_or_none()
-            return bool(super_user_role and super_user_role in user.roles)
 
         except Exception:
             return False

@@ -16,7 +16,7 @@ from schemas import (
     UserRoleAssignRequest,
 )
 from models import Organization, Role, User, RegisteredEndpoint
-from services.auth_service import AuthService
+from services.auth_service import AuthService, is_reserved_role_name
 
 settings = get_settings()
 router = APIRouter(tags=["roles", "endpoints"])
@@ -235,6 +235,8 @@ async def create_role(
     
     if not is_super and not is_admin:
         raise HTTPException(status_code=403, detail="Only admins and super users can create roles")
+    if is_reserved_role_name(role_data.name) and not is_super:
+        raise HTTPException(status_code=403, detail="Role names super_user, admin and user are reserved for the platform")
 
     try:
         # Verify organization exists
@@ -308,6 +310,8 @@ async def update_role(
     
     if not is_super and not is_admin:
         raise HTTPException(status_code=403, detail="Only admins and super users can update roles")
+    if is_reserved_role_name(role_data.name) and not is_super:
+        raise HTTPException(status_code=403, detail="Role names super_user, admin and user are reserved for the platform")
 
     try:
         # Get role
@@ -519,6 +523,9 @@ async def assign_role_to_user(
 
         if not role:
             raise HTTPException(status_code=404, detail="Role not found")
+
+        if is_reserved_role_name(role.name) and not is_super:
+            raise HTTPException(status_code=403, detail="Role names super_user, admin and user are reserved for the platform")
 
         # Check if user already has this role
         if role in user.roles:

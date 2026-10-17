@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from config import get_settings
 from models import (
     AppRolePermission, OAuth2AuthCode, Organization, RegisteredApp, Role, UserOrganization,
     user_roles_table,
@@ -102,21 +103,23 @@ async def _make_super_user(db, home_org, email):
     return u
 
 
-async def test_resolve_product_admin_uses_users_own_org(test_db):
+async def test_resolve_product_admin_for_platform_super_user(test_db, monkeypatch):
     org, app = await _world(test_db)  # the org being accessed: has no super_user role
     home = Organization(id=uuid4(), name="Home")
     test_db.add(home)
     await test_db.commit()
+    monkeypatch.setattr(get_settings(), "PLATFORM_ORG_ID", str(home.id))
     u = await _make_super_user(test_db, home, "su@example.com")
     _, _, pa = await PermissionService.resolve(test_db, app_id=app.id, user_id=u.id, org_id=org.id)
     assert pa is True
 
 
-async def test_super_user_not_in_org_can_put_role_permissions(client, test_db):
+async def test_super_user_not_in_org_can_put_role_permissions(client, test_db, monkeypatch):
     org, app = await _world(test_db)
     home = Organization(id=uuid4(), name="Home")
     test_db.add(home)
     await test_db.commit()
+    monkeypatch.setattr(get_settings(), "PLATFORM_ORG_ID", str(home.id))
     su = await _make_super_user(test_db, home, "su2@example.com")
     r = client.put(f"/orgs/{org.id}/apps/{app.id}/role-permissions/editor",
                    json={"permissions": ["x.y"]}, headers=_hdr(su, home))

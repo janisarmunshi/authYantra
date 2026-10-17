@@ -104,11 +104,8 @@ def _require_admin(user_info: dict | None) -> str:
 
 
 async def _assert_org_admin(db, user_id: str, org_id: UUID):
-    # super_user role lives in the caller's own org, so evaluate against that
-    home_org_id = (await db.execute(
-        select(User.organization_id).where(User.id == UUID(user_id))
-    )).scalar_one_or_none()
-    is_super = await AuthService.is_super_user(db, user_id, home_org_id)
+    # platform super user = super_user role of settings.PLATFORM_ORG_ID (R31)
+    is_super = await AuthService.is_super_user(db, user_id)
     is_admin = await AuthService.is_org_admin(db, user_id, org_id)
     if not is_super and not is_admin:
         raise HTTPException(status_code=403, detail="Organization admin access required")
