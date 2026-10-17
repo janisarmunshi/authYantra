@@ -154,3 +154,13 @@ async def test_platform_org_admin_cannot_strip_super_user(client, test_db, world
     # the platform super user may remove it
     r = client.delete(url, headers=_hdr(su, platform))
     assert r.status_code == 200, r.text
+
+
+async def test_malformed_platform_org_id_warns_and_fails_closed(test_db, world, monkeypatch):
+    import services.auth_service as mod
+    _, _, su, _, _, _ = world
+    warnings = []
+    monkeypatch.setattr(mod.logger, "warning", lambda msg, *a: warnings.append(msg))
+    monkeypatch.setattr(settings, "PLATFORM_ORG_ID", "not-a-uuid")
+    assert await AuthService.is_super_user(test_db, str(su.id)) is False
+    assert any("not a valid UUID" in w for w in warnings)

@@ -124,8 +124,12 @@ class AuthService:
                 logger.warning("PLATFORM_ORG_ID is not set: no user is treated as a platform super user")
             return False
         try:
+            platform_uuid = UUID(str(platform_org_id).strip())
+        except ValueError:
+            logger.warning("PLATFORM_ORG_ID is not a valid UUID: no user is treated as a platform super user")
+            return False
+        try:
             user_uuid = UUID(user_id) if isinstance(user_id, str) else user_id
-            platform_uuid = UUID(str(platform_org_id))
 
             result = await db.execute(
                 select(User).options(selectinload(User.roles)).where(User.id == user_uuid)
