@@ -21,6 +21,13 @@ from services.auth_service import AuthService, is_reserved_role_name
 settings = get_settings()
 router = APIRouter(tags=["roles", "endpoints"])
 
+SUPER_USER_ROLE_DETAIL = "Only a platform super user can assign or remove the super_user role"
+
+
+def _is_super_user_role(name) -> bool:
+    # assign/remove reserve only super_user; admin/user stay reserved on create/rename (R35)
+    return bool(name) and name.strip().lower() == "super_user"
+
 
 # ==================== ENDPOINT REGISTRATION ====================
 
@@ -524,8 +531,8 @@ async def assign_role_to_user(
         if not role:
             raise HTTPException(status_code=404, detail="Role not found")
 
-        if is_reserved_role_name(role.name) and not is_super:
-            raise HTTPException(status_code=403, detail="Role names super_user, admin and user are reserved for the platform")
+        if _is_super_user_role(role.name) and not is_super:
+            raise HTTPException(status_code=403, detail=SUPER_USER_ROLE_DETAIL)
 
         # Check if user already has this role
         if role in user.roles:
@@ -608,6 +615,9 @@ async def remove_role_from_user(
 
         if not role:
             raise HTTPException(status_code=404, detail="Role not found")
+
+        if _is_super_user_role(role.name) and not is_super:
+            raise HTTPException(status_code=403, detail=SUPER_USER_ROLE_DETAIL)
 
         # Remove role
         if role in user.roles:

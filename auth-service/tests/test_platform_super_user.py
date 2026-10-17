@@ -120,3 +120,37 @@ async def test_unset_platform_org_means_no_super_user(test_db, world, monkeypatc
     _, platform, su, _, _, _ = world
     monkeypatch.setattr(settings, "PLATFORM_ORG_ID", None)
     assert await AuthService.is_super_user(test_db, str(su.id), str(platform.id)) is False
+
+
+# ── R35: assign/remove reserve only super_user ───────────────────────────────
+
+async def test_tenant_owner_may_assign_legacy_admin_role(client, test_db, world):
+    _, _, _, tenant, _, owner = world
+    role = Role(id=uuid4(), organization_id=tenant.id, name="admin", permissions={})
+    test_db.add(role)
+    await test_db.commit()
+    r = client.post(f"/users/{owner.id}/roles/{tenant.id}", json={"role_id": str(role.id)},
+                    headers=_hdr(owner, tenant))
+    assert r.status_code == 200, r.text
+
+
+async def test_platform_org_admin_cannot_strip_super_user(client, test_db, world):
+    from sqlalchemy import select
+    _, platform, su, _, _, _ = world
+    padmin = await _new_user(test_db, email="padmin@example.com")
+    padmin.organization_id = platform.id
+    test_db.add(UserOrganization(user_id=padmin.id, org_id=platform.id, role="admin"))
+    await test_db.commit()
+    role_id = (await test_db.execute(select(Role.id).where(
+        Role.organization_id == platform.id, Role.name == "super_user"))).scalar_one()
+    url = f"/users/{su.id}/roles/{platform.id}/{role_id}"
+    r = client.delete(url, headers=_hdr(padmin, platform))
+    assert r.status_code == 403, r.text
+    assert await AuthService.is_super_user(test_db, str(su.id)) is True
+    # ... nor grant it to themselves
+    r = client.post(f"/users/{padmin.id}/roles/{platform.id}", json={"role_id": str(role_id)},
+                    headers=_hdr(padmin, platform))
+    assert r.status_code == 403, r.text
+    # the platform super user may remove it
+    r = client.delete(url, headers=_hdr(su, platform))
+    assert r.status_code == 200, r.text
