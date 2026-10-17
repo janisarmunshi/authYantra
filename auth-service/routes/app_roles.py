@@ -2,7 +2,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,17 @@ router = APIRouter(tags=["app-roles"])
 
 class RolePermissionsBody(BaseModel):
     permissions: list[str]
+
+    @field_validator("permissions")
+    @classmethod
+    def _check_permissions(cls, v: list[str]) -> list[str]:
+        # keep the access token small: bounded count/length, no blanks, de-duplicated in order
+        if len(v) > 50:
+            raise ValueError("at most 50 permissions")
+        for item in v:
+            if not item or len(item) > 100:
+                raise ValueError("each permission must be 1-100 characters")
+        return list(dict.fromkeys(v))
 
 
 async def _guard(db: AsyncSession, authorization: str, org_id: UUID, app_id: UUID) -> None:

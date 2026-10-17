@@ -92,16 +92,47 @@ async def test_resolve_role_without_catalog_entry_has_empty_permissions(test_db)
     assert got[:2] == ("billing", [])
 
 
-async def test_resolve_product_admin_for_super_user_in_own_org(test_db):
-    org, app = await _world(test_db)
-    u = await _user(test_db, org, "su@example.com", "member")
-    role = Role(id=uuid4(), organization_id=org.id, name="super_user", permissions={})
-    test_db.add(role)
+async def _make_super_user(db, home_org, email):
+    u = await _user(db, home_org, email, "member")
+    role = Role(id=uuid4(), organization_id=home_org.id, name="super_user", permissions={})
+    db.add(role)
+    await db.commit()
+    await db.execute(user_roles_table.insert().values(user_id=u.id, role_id=role.id))
+    await db.commit()
+    return u
+
+
+async def test_resolve_product_admin_uses_users_own_org(test_db):
+    org, app = await _world(test_db)  # the org being accessed: has no super_user role
+    home = Organization(id=uuid4(), name="Home")
+    test_db.add(home)
     await test_db.commit()
-    await test_db.execute(user_roles_table.insert().values(user_id=u.id, role_id=role.id))
-    await test_db.commit()
+    u = await _make_super_user(test_db, home, "su@example.com")
     _, _, pa = await PermissionService.resolve(test_db, app_id=app.id, user_id=u.id, org_id=org.id)
     assert pa is True
+
+
+async def test_super_user_not_in_org_can_put_role_permissions(client, test_db):
+    org, app = await _world(test_db)
+    home = Organization(id=uuid4(), name="Home")
+    test_db.add(home)
+    await test_db.commit()
+    su = await _make_super_user(test_db, home, "su2@example.com")
+    r = client.put(f"/orgs/{org.id}/apps/{app.id}/role-permissions/editor",
+                   json={"permissions": ["x.y"]}, headers=_hdr(su, home))
+    assert r.status_code == 200, r.text
+
+
+async def test_put_role_permissions_validation(client, test_db):
+    org, app = await _world(test_db)
+    admin = await _user(test_db, org, "v@example.com", "admin")
+    h = _hdr(admin, org)
+    url = f"/orgs/{org.id}/apps/{app.id}/role-permissions/editor"
+    assert client.put(url, json={"permissions": [""]}, headers=h).status_code == 422
+    assert client.put(url, json={"permissions": ["x" * 101]}, headers=h).status_code == 422
+    assert client.put(url, json={"permissions": [f"p{i}" for i in range(51)]}, headers=h).status_code == 422
+    r = client.put(url, json={"permissions": ["b", "a", "b"]}, headers=h)
+    assert r.status_code == 200 and r.json()["permissions"] == ["b", "a"]
 
 
 async def test_seed_is_idempotent_and_restores_defaults(test_db):
