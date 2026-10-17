@@ -2,14 +2,13 @@
 
 import hashlib
 import secrets
-import uuid as _uuid
 from datetime import datetime, timedelta
 from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy import insert, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -17,8 +16,8 @@ from config import get_settings
 from database import get_db_session
 from models import (
     ApplicationSSOProvider, IdentityProvider, OrgInvite,
-    Organization, RegisteredApp, RefreshToken, Role, User,
-    UserOrganization, user_roles_table,
+    Organization, RegisteredApp, RefreshToken, User,
+    UserOrganization,
 )
 from schemas import (
     ApplicationSSOProviderCreate, ApplicationSSOProviderResponse,
@@ -35,6 +34,7 @@ from services.auth_service import AuthService
 from services.audit_service import AuditService
 from services.crypto_service import encrypt_json, decrypt_json, encrypt, decrypt
 from services.email_service import send_invite_email
+from services.tenant_service import TenantService, WORTHWISE_ORG_ROLES
 from services.token_service import TokenService
 from services.user_service import UserService
 
@@ -110,6 +110,14 @@ async def _assert_org_admin(db, user_id: str, org_id: UUID):
         raise HTTPException(status_code=403, detail="Organization admin access required")
 
 
+async def _assert_tenant_role(db, org_id: UUID, role: Optional[str]) -> None:
+    """Orgs that are tenants of an app with a role catalog only accept its org roles."""
+    if role is None or role in WORTHWISE_ORG_ROLES:
+        return
+    if await TenantService.is_tenant_org(db, org_id):
+        raise HTTPException(status_code=400, detail="role must be one of owner, admin, editor, viewer")
+
+
 # ===========================================================================
 # Organizations CRUD
 # ===========================================================================
@@ -126,43 +134,11 @@ async def create_organization(
 
     try:
         user_id = UUID(user_info["user_id"])
-        existing_memberships = await UserService.get_user_memberships(db, user_id)
-        is_first = len(existing_memberships) == 0
-
-        org_id = _uuid.uuid4()
         slug = data.name.lower().replace(" ", "-")[:50] + "-" + secrets.token_hex(3)
-        org = Organization(id=org_id, name=data.name, slug=slug, description=data.description)
-        db.add(org)
-
-        membership = UserOrganization(
-            user_id=user_id, org_id=org_id, role="owner", is_default=is_first,
+        org = await TenantService._create_org_with_owner(
+            db, user_id=user_id, name=data.name, slug=slug, description=data.description,
         )
-        db.add(membership)
-
-        admin_role = Role(
-            organization_id=org_id,
-            name="admin",
-            description="Organization administrator",
-            permissions={"*": ["read", "write", "delete", "modify"]},
-            is_system=True,
-        )
-        user_role = Role(
-            organization_id=org_id,
-            name="user",
-            description="Standard organization user",
-            permissions={},
-            is_system=True,
-        )
-        db.add_all([admin_role, user_role])
-
-        user_result = await db.execute(select(User).where(User.id == user_id))
-        user = user_result.scalar_one_or_none()
-        if user and is_first:
-            user.organization_id = org_id
-        await db.flush()
-        await db.execute(
-            insert(user_roles_table).values(user_id=user_id, role_id=admin_role.id)
-        )
+        org_id = org.id
 
         await db.commit()
         await db.refresh(org)
@@ -353,6 +329,7 @@ async def add_member(
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
     await _assert_org_admin(db, user_info["user_id"], org_id)
+    await _assert_tenant_role(db, org_id, data.role)
 
     user = await UserService.get_user_by_email(db, str(data.email))
     if not user:
@@ -381,6 +358,7 @@ async def update_membership(
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
     await _assert_org_admin(db, user_info["user_id"], org_id)
+    await _assert_tenant_role(db, org_id, data.role)
 
     result = await db.execute(
         select(UserOrganization).where(
@@ -538,6 +516,7 @@ async def invite_member(
     org = org_result.scalar_one_or_none()
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
+    await _assert_tenant_role(db, org_id, data.role)
 
     email = str(data.email).lower()
     existing_user = await UserService.get_user_by_email(db, email)

@@ -32,6 +32,7 @@ from database import get_db_session
 from models import OAuth2AuthCode, RegisteredApp, RefreshToken, User, UserOrganization
 from services.auth_service import AuthService
 from services.permission_service import PermissionService
+from services.tenant_service import TenantService
 from services.token_service import TokenService
 from services.user_service import UserService
 
@@ -203,8 +204,21 @@ async def authorize(
         raise HTTPException(status_code=401, detail="Invalid token")
 
     user_id = UUID(user_info["user_id"])
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+    # The session's org is honoured only when it is one of this app's tenants and
+    # the user actively belongs to it. Otherwise pick (or provision) a tenant org.
+    # The platform org that owns the app registration is never a fallback.
     org_id_str = user_info.get("org_id")
-    org_id = UUID(org_id_str) if org_id_str else None
+    session_org_id = UUID(org_id_str) if org_id_str else None
+    if session_org_id is not None and await TenantService.is_linked_member(
+        db, app_id=app.id, user_id=user_id, org_id=session_org_id,
+    ):
+        org_id = session_org_id
+    else:
+        org_id = await TenantService.ensure_tenant_org(db, app=app, user=user)
 
     raw_code = secrets.token_urlsafe(32)
     code_hash = _hash_code(raw_code)
@@ -212,7 +226,7 @@ async def authorize(
     entry = OAuth2AuthCode(
         app_id=app.id,
         user_id=user_id,
-        org_id=org_id or app.organization_id,
+        org_id=org_id,
         code_hash=code_hash,
         redirect_uri=redirect_uri,
         scopes=scope.split(),

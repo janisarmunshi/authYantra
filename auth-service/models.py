@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import (
     Column, String, Boolean, DateTime, ForeignKey,
     Table, JSON, Index, LargeBinary, Text, Integer, UniqueConstraint,
@@ -253,6 +253,27 @@ class AppRolePermission(Base):
     )
 
 
+def _utcnow_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# ---------------------------------------------------------------------------
+class AppTenant(Base):
+    """Links a registered app to an organization that acts as one of its tenants."""
+    __tablename__ = "app_tenants"
+
+    app_id = Column(UUID(as_uuid=True), ForeignKey("registered_apps.id", ondelete="CASCADE"), primary_key=True)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True)
+    # Set when the org was auto-provisioned for this user; the unique index makes
+    # concurrent first logins for the same user converge on a single org.
+    provisioned_for_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=_utcnow_naive, nullable=False)
+
+    __table_args__ = (
+        Index("uq_app_tenants_app_provisioned_user", "app_id", "provisioned_for_user_id", unique=True),
+    )
+
+
 # ---------------------------------------------------------------------------
 class RegisteredApp(Base):
     __tablename__ = "registered_apps"
@@ -273,6 +294,9 @@ class RegisteredApp(Base):
     refresh_token_lifetime = Column(Integer, default=604800)
     is_active = Column(Boolean, default=True)
     is_confidential = Column(Boolean, default=True)
+    # When True, a user with no membership in any org linked to this app gets
+    # their own org auto-provisioned on /oauth/authorize (see TenantService).
+    auto_provision_org = Column(Boolean, default=False, nullable=False)
     logo_url = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

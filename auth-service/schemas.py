@@ -3,7 +3,7 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime
 from uuid import UUID
 
-ROLE_PATTERN = "^(owner|admin|developer|auditor|billing|member)$"
+ROLE_PATTERN = "^(owner|admin|developer|auditor|billing|member|editor|viewer)$"
 SSO_PROVIDERS = {"google", "microsoft", "github", "facebook", "linkedin", "saml", "oidc"}
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 

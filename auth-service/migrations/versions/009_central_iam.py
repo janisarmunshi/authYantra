@@ -1,4 +1,4 @@
-"""Central IAM: refresh tokens bound to registered apps
+"""Central IAM: app-bound refresh tokens, role catalog, app tenants
 
 Revision ID: 009_central_iam
 Revises: 008_phases1_to_4_enhancements
@@ -37,8 +37,31 @@ def upgrade() -> None:
         "CONSTRAINT uq_app_role_permissions_app_role UNIQUE (app_id, role))"
     )
 
+    # ── registered_apps.auto_provision_org ───────────────────────────────────
+    _exec(
+        "ALTER TABLE registered_apps ADD COLUMN IF NOT EXISTS auto_provision_org "
+        "BOOLEAN NOT NULL DEFAULT false"
+    )
+
+    # ── app_tenants ──────────────────────────────────────────────────────────
+    _exec(
+        "CREATE TABLE IF NOT EXISTS app_tenants ("
+        "app_id UUID NOT NULL REFERENCES registered_apps(id) ON DELETE CASCADE, "
+        "org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE, "
+        "provisioned_for_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL, "
+        "created_at TIMESTAMP NOT NULL DEFAULT now(), "
+        "PRIMARY KEY (app_id, org_id))"
+    )
+    _exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_app_tenants_app_provisioned_user "
+        "ON app_tenants (app_id, provisioned_for_user_id)"
+    )
+
 
 def downgrade() -> None:
+    _exec("DROP INDEX IF EXISTS uq_app_tenants_app_provisioned_user")
+    _exec("DROP TABLE IF EXISTS app_tenants")
+    _exec("ALTER TABLE registered_apps DROP COLUMN IF EXISTS auto_provision_org")
     _exec("DROP TABLE IF EXISTS app_role_permissions")
     _exec("DROP INDEX IF EXISTS ix_refresh_tokens_app_id")
     op.drop_column("refresh_tokens", "app_id")
