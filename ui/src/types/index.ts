@@ -9,6 +9,8 @@ export interface Organization {
   entra_id_client_id: string | null
   is_active: boolean
   mfa_required: boolean
+  /** Origins of redirect URIs of active apps linked to this org (GET /orgs/{id} only). */
+  return_to_origins?: string[]
   created_at: string
   updated_at: string
 }

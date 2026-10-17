@@ -1,27 +1,13 @@
 import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
-import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Loader2, KeyRound, AlertCircle, Building2, Check } from 'lucide-react'
 import { authApi } from '@/api/auth'
 import { useAuth } from '@/context/AuthContext'
+import { loginSchema, registerSchema, type LoginForm, type RegisterForm } from '@/lib/authSchemas'
+import { startGoogleLogin, googleErrorMessage } from '@/lib/googleLogin'
 import type { OrgSummary } from '@/types'
-
-// ── Schemas ───────────────────────────────────────────────────────────────────
-
-const loginSchema = z.object({
-  email: z.string().email('Enter a valid email'),
-  password: z.string().min(1, 'Password is required'),
-})
-type LoginForm = z.infer<typeof loginSchema>
-
-const registerSchema = z.object({
-  email: z.string().email('Enter a valid email'),
-  password: z.string().min(8, 'Password must be at least 8 characters'),
-  username: z.string().optional(),
-})
-type RegisterForm = z.infer<typeof registerSchema>
 
 // ── Org selection overlay ─────────────────────────────────────────────────────
 
@@ -88,15 +74,9 @@ export function LoginPage() {
     setError(null)
     setGoogleLoading(true)
     try {
-      const redirectUri = `${window.location.origin}/oauth/google/callback`
-      const { authorization_url, state } = await authApi.googleAuthorize(redirectUri)
-      // Stash state for CSRF verification on the callback page
-      sessionStorage.setItem('google_oauth_state', state)
-      window.location.href = authorization_url
+      await startGoogleLogin()
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { detail?: unknown } } }
-      const detail = e?.response?.data?.detail
-      setError(typeof detail === 'string' ? detail : 'Could not start Google sign-in.')
+      setError(googleErrorMessage(err))
       setGoogleLoading(false)
     }
   }

@@ -15,6 +15,7 @@ import { rolesApi } from '@/api/roles'
 import { endpointsApi } from '@/api/endpoints'
 import { authApi } from '@/api/auth'
 import { useAuth } from '@/context/AuthContext'
+import { isAllowedReturnTo } from '@/lib/returnTo'
 import type {
   OrgMember, RegisteredApp, Role, RegisteredEndpoint,
   ApplicationSSOProvider, OrgInvite,
@@ -726,12 +727,28 @@ export function OrganizationDetailPage() {
     enabled: !!orgId,
   })
 
-  const setTab = (tab: TabId) => setSearchParams({ tab })
+  const returnTo = searchParams.get('return_to')
+  const showBack = isAllowedReturnTo(returnTo, org?.return_to_origins)
+
+  // Preserve return_to when switching tabs
+  const setTab = (tab: TabId) => {
+    const next: Record<string, string> = { tab }
+    if (returnTo) next.return_to = returnTo
+    setSearchParams(next)
+  }
 
   if (!orgId) return null
 
   return (
     <div className="p-6 max-w-5xl mx-auto">
+      {showBack && returnTo && (
+        <a
+          href={returnTo}
+          className="inline-block mb-3 text-sm font-medium text-indigo-600 hover:text-indigo-800"
+        >
+          ← Back to {new URL(returnTo).hostname}
+        </a>
+      )}
       <div className="mb-6">
         <h1 className="text-xl font-bold text-slate-900">{org?.name ?? 'Organization'}</h1>
         {org?.description && <p className="text-sm text-slate-500 mt-0.5">{org.description}</p>}

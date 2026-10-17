@@ -10,22 +10,26 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
-import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Loader2, KeyRound, AlertCircle, ShieldCheck } from 'lucide-react'
 import { authApi } from '@/api/auth'
-import { tokenStorage } from '@/utils/token'
+import { tokenStorage, isTokenExpired } from '@/utils/token'
 import { useAuth } from '@/context/AuthContext'
+import {
+  loginSchema, registerSchema, type LoginForm, type RegisterForm,
+} from '@/lib/authSchemas'
+import { startGoogleLogin, googleErrorMessage, PENDING_CONSENT_KEY } from '@/lib/googleLogin'
 
-const loginSchema = z.object({
-  email: z.string().email('Enter a valid email'),
-  password: z.string().min(1, 'Password is required'),
-})
-type LoginForm = z.infer<typeof loginSchema>
+function apiErrorMessage(err: unknown, fallback: string): string {
+  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) return (detail as Array<{ msg?: string }>)[0]?.msg ?? fallback
+  return fallback
+}
 
 export function OAuthConsentPage() {
   const [params] = useSearchParams()
-  const { user, login } = useAuth()
+  const { login } = useAuth()
 
   const clientId = params.get('client_id') ?? ''
   const redirectUri = params.get('redirect_uri') ?? ''
@@ -40,9 +44,16 @@ export function OAuthConsentPage() {
   const [errorMsg, setErrorMsg] = useState('')
   const appName = clientId
 
+  const [tab, setTab] = useState<'login' | 'register'>('login')
+  const [mfaToken, setMfaToken] = useState<string | null>(null)
+  const [mfaCode, setMfaCode] = useState('')
+  const [mfaLoading, setMfaLoading] = useState(false)
+  const [googleLoading, setGoogleLoading] = useState(false)
+
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
   })
+  const registerForm = useForm<RegisterForm>({ resolver: zodResolver(registerSchema) })
 
   // Build the authorize URL with current query params
   const buildAuthorizeUrl = () => {
@@ -114,7 +125,10 @@ export function OAuthConsentPage() {
       return
     }
 
-    if (user && tokenStorage.getAccessToken()) {
+    // Read the stored token directly: the AuthContext user is not populated yet on a
+    // fresh page load (e.g. returning from Google), which would show the form again.
+    const existing = tokenStorage.getAccessToken()
+    if (existing && !isTokenExpired(existing)) {
       // Already logged in — go straight to authorization
       completeAuthorization()
     } else {
@@ -123,21 +137,74 @@ export function OAuthConsentPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  /** Store first-party tokens, then run the single shared continuation. */
+  const finishSignIn = async (accessToken: string, refreshToken: string) => {
+    login(accessToken, refreshToken)
+    await completeAuthorization()
+  }
+
   const onLogin = async (data: LoginForm) => {
+    setErrorMsg('')
     try {
       const resp = await authApi.login(data)
-      if (resp.mfa_required) {
-        setErrorMsg('MFA required — please log in from the main page first.')
-        setStatus('error')
+      if (resp.mfa_required && resp.mfa_token) {
+        setMfaToken(resp.mfa_token)
         return
       }
-      // Store tokens
-      login(resp.access_token, resp.refresh_token)
-      // Now complete the OAuth flow
-      await completeAuthorization()
+      await finishSignIn(resp.access_token, resp.refresh_token)
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { detail?: string } } }
-      setErrorMsg(e?.response?.data?.detail ?? 'Login failed')
+      setErrorMsg(apiErrorMessage(err, 'Login failed'))
+    }
+  }
+
+  const onMfaSubmit = async () => {
+    if (!mfaToken) return
+    setMfaLoading(true)
+    setErrorMsg('')
+    try {
+      const resp = await authApi.mfaChallenge(mfaToken, mfaCode.trim())
+      await finishSignIn(resp.access_token, resp.refresh_token)
+    } catch (err: unknown) {
+      setErrorMsg(apiErrorMessage(err, 'Invalid MFA code'))
+    } finally {
+      setMfaLoading(false)
+    }
+  }
+
+  const onRegister = async (data: RegisterForm) => {
+    setErrorMsg('')
+    try {
+      await authApi.register(data)
+    } catch (err: unknown) {
+      setErrorMsg(apiErrorMessage(err, 'Registration failed.'))
+      return
+    }
+    try {
+      // Registration issues no tokens, so sign in with the same credentials.
+      const resp = await authApi.login({ email: data.email, password: data.password })
+      if (resp.mfa_required && resp.mfa_token) {
+        setMfaToken(resp.mfa_token)
+        return
+      }
+      await finishSignIn(resp.access_token, resp.refresh_token)
+    } catch (err: unknown) {
+      // Account exists but automatic sign-in failed: let the user sign in manually.
+      setTab('login')
+      setErrorMsg(apiErrorMessage(err, 'Account created. Please sign in.'))
+    }
+  }
+
+  const onGoogle = async () => {
+    setErrorMsg('')
+    setGoogleLoading(true)
+    try {
+      // GoogleCallbackPage sends the user back here once tokens are stored.
+      sessionStorage.setItem(PENDING_CONSENT_KEY, window.location.href)
+      await startGoogleLogin()
+    } catch (err: unknown) {
+      sessionStorage.removeItem(PENDING_CONSENT_KEY)
+      setErrorMsg(googleErrorMessage(err))
+      setGoogleLoading(false)
     }
   }
 
@@ -191,11 +258,6 @@ export function OAuthConsentPage() {
             </div>
           </div>
 
-          <h2 className="text-base font-semibold text-slate-800 mb-1">Sign in to continue</h2>
-          <p className="text-sm text-slate-500 mb-5">
-            Authorize <strong>{appName}</strong> to access your authYantra account.
-          </p>
-
           {errorMsg && (
             <div className="flex items-start gap-2 p-3 mb-4 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm">
               <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
@@ -203,40 +265,130 @@ export function OAuthConsentPage() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit(onLogin)} className="space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1.5">Email</label>
+          {mfaToken ? (
+            <>
+              <h2 className="text-base font-semibold text-slate-800 mb-1">Two-Factor Authentication</h2>
+              <p className="text-sm text-slate-500 mb-4">Enter the 6-digit code from your authenticator app.</p>
               <input
-                {...register('email')}
-                type="email"
-                autoComplete="email"
-                placeholder="you@example.com"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && mfaCode.trim().length >= 6 && !mfaLoading) onMfaSubmit() }}
+                placeholder="000000"
+                maxLength={8}
+                autoComplete="one-time-code"
+                aria-label="Authentication code"
+                className="w-full px-3 py-3 border border-slate-300 rounded-lg text-center text-2xl font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500 mb-4"
               />
-              {errors.email && <p className="text-rose-500 text-xs mt-1">{errors.email.message}</p>}
-            </div>
+              <button
+                type="button"
+                onClick={onMfaSubmit}
+                disabled={mfaLoading || mfaCode.trim().length < 6}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg text-sm transition-colors"
+              >
+                {mfaLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+                Verify &amp; Authorize
+              </button>
+              <button
+                type="button"
+                onClick={() => { setMfaToken(null); setMfaCode(''); setErrorMsg('') }}
+                className="w-full mt-2 text-sm text-slate-400 hover:text-slate-600"
+              >
+                ← Back
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="flex gap-1 p-1 bg-slate-100 rounded-lg mb-5">
+                {(['login', 'register'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => { setTab(t); setErrorMsg('') }}
+                    className={`flex-1 py-1.5 text-sm font-medium rounded-md transition-colors ${
+                      tab === t ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    {t === 'login' ? 'Sign in' : 'Register'}
+                  </button>
+                ))}
+              </div>
 
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1.5">Password</label>
-              <input
-                {...register('password')}
-                type="password"
-                autoComplete="current-password"
-                placeholder="••••••••"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-              {errors.password && <p className="text-rose-500 text-xs mt-1">{errors.password.message}</p>}
-            </div>
+              <p className="text-sm text-slate-500 mb-5">
+                {tab === 'login' ? 'Sign in' : 'Create an account'} to authorize <strong>{appName}</strong> to access your authYantra account.
+              </p>
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg text-sm transition-colors"
-            >
-              {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              Sign in & Authorize
-            </button>
-          </form>
+              {tab === 'login' ? (
+                <form onSubmit={handleSubmit(onLogin)} className="space-y-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1.5">Email</label>
+                    <input
+                      {...register('email')}
+                      type="email"
+                      autoComplete="email"
+                      placeholder="you@example.com"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    {errors.email && <p className="text-rose-500 text-xs mt-1">{errors.email.message}</p>}
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1.5">Password</label>
+                    <input
+                      {...register('password')}
+                      type="password"
+                      autoComplete="current-password"
+                      placeholder="••••••••"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    {errors.password && <p className="text-rose-500 text-xs mt-1">{errors.password.message}</p>}
+                  </div>
+                  <button type="submit" disabled={isSubmitting} className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg text-sm transition-colors">
+                    {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Sign in &amp; Authorize
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={registerForm.handleSubmit(onRegister)} className="space-y-4">
+                  {[
+                    { name: 'email' as const, label: 'Email', type: 'email', placeholder: 'you@example.com', autoComplete: 'email' },
+                    { name: 'username' as const, label: 'Username (optional)', type: 'text', placeholder: 'johndoe', autoComplete: 'username' },
+                    { name: 'password' as const, label: 'Password', type: 'password', placeholder: '••••••••', autoComplete: 'new-password' },
+                  ].map(({ name, label, type, placeholder, autoComplete }) => (
+                    <div key={name}>
+                      <label className="block text-sm font-medium text-slate-700 mb-1.5">{label}</label>
+                      <input
+                        {...registerForm.register(name)}
+                        type={type}
+                        autoComplete={autoComplete}
+                        placeholder={placeholder}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      {registerForm.formState.errors[name] && (
+                        <p className="text-rose-500 text-xs mt-1">{registerForm.formState.errors[name]?.message}</p>
+                      )}
+                    </div>
+                  ))}
+                  <button type="submit" disabled={registerForm.formState.isSubmitting} className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg text-sm transition-colors">
+                    {registerForm.formState.isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Create account &amp; Authorize
+                  </button>
+                </form>
+              )}
+
+              <div className="relative my-5">
+                <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-slate-200" /></div>
+                <div className="relative flex justify-center text-xs text-slate-400"><span className="bg-white px-2">or</span></div>
+              </div>
+              <button
+                type="button"
+                onClick={onGoogle}
+                disabled={googleLoading}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 border border-slate-300 hover:bg-slate-50 disabled:opacity-60 text-slate-700 font-medium rounded-lg text-sm transition-colors"
+              >
+                {googleLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+                Continue with Google
+              </button>
+            </>
+          )}
 
           <p className="text-xs text-slate-400 text-center mt-4">
             Scopes requested: <span className="font-mono">{scope}</span>

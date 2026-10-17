@@ -12,6 +12,11 @@ export const authApi = {
     apiClient.post<LoginResponse>('/auth/login', { email: data.email, password: data.password })
       .then((r) => r.data),
 
+  // mfa_token and code are query parameters on the backend
+  mfaChallenge: (mfa_token: string, code: string) =>
+    apiClient.post<LoginResponse>('/auth/mfa-challenge', null, { params: { mfa_token, code } })
+      .then((r) => r.data),
+
   register: (data: RegisterUserRequest) =>
     apiClient.post<{ message: string; user_id: string }>('/auth/register', data).then((r) => r.data),
 
