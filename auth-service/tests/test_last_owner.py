@@ -62,3 +62,21 @@ async def test_non_owner_removal_unaffected(client, tenant):
     org, owner, editor = tenant
     r = client.delete(f"/orgs/{org.id}/members/{editor.id}", headers=_hdr(owner, org))
     assert r.status_code == 200, r.text
+
+
+async def test_last_owner_cannot_be_demoted_or_deactivated(client, test_db, tenant):
+    from sqlalchemy import select
+    org, owner, editor = tenant
+    m = (await test_db.execute(select(UserOrganization).where(
+        UserOrganization.user_id == editor.id, UserOrganization.org_id == org.id))).scalar_one()
+    m.role = "admin"
+    await test_db.commit()
+    url = f"/orgs/{org.id}/members/{owner.id}"
+    for body in ({"role": "admin"}, {"is_active": False}):
+        r = client.patch(url, json=body, headers=_hdr(editor, org))
+        assert r.status_code == 409, (body, r.text)
+    # a second owner unblocks the demotion
+    m.role = "owner"
+    await test_db.commit()
+    r = client.patch(url, json={"role": "admin"}, headers=_hdr(editor, org))
+    assert r.status_code == 200, r.text

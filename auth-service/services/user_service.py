@@ -202,6 +202,24 @@ class UserService:
             return False, f"Error setting default org: {str(e)}"
 
     @staticmethod
+    async def is_last_active_owner(db: AsyncSession, membership: UserOrganization) -> bool:
+        """True if ``membership`` is the only active owner of a tenant org (R34/R35)."""
+        if membership.role != "owner" or not membership.is_active:
+            return False
+        from services.tenant_service import TenantService  # local: avoid cycles
+        if not await TenantService.is_tenant_org(db, membership.org_id):
+            return False
+        other_owner = (await db.execute(
+            select(UserOrganization.user_id).where(
+                UserOrganization.org_id == membership.org_id,
+                UserOrganization.user_id != membership.user_id,
+                UserOrganization.role == "owner",
+                UserOrganization.is_active == True,  # noqa: E712
+            ).limit(1)
+        )).first()
+        return other_owner is None
+
+    @staticmethod
     async def remove_user_from_org(
         db: AsyncSession, user_id: UUID, org_id: UUID, delete_user: bool = False
     ) -> Tuple[bool, Optional[str]]:
@@ -221,19 +239,8 @@ class UserService:
 
             # A tenant org (linked to an app with a role catalog) must keep an
             # active owner; otherwise it is orphaned in the app (R34).
-            if membership.role == "owner" and membership.is_active:
-                from services.tenant_service import TenantService  # local: avoid cycles
-                if await TenantService.is_tenant_org(db, org_id):
-                    other_owner = (await db.execute(
-                        select(UserOrganization.user_id).where(
-                            UserOrganization.org_id == org_id,
-                            UserOrganization.user_id != user_id,
-                            UserOrganization.role == "owner",
-                            UserOrganization.is_active == True,  # noqa: E712
-                        ).limit(1)
-                    )).first()
-                    if other_owner is None:
-                        return False, LAST_OWNER_ERROR
+            if await UserService.is_last_active_owner(db, membership):
+                return False, LAST_OWNER_ERROR
 
             was_default = membership.is_default
             await db.delete(membership)

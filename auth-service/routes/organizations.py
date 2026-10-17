@@ -405,6 +405,10 @@ async def update_membership(
     if not membership:
         raise HTTPException(status_code=404, detail="Membership not found")
 
+    leaves_owner = data.role is not None and data.role != "owner"
+    if (leaves_owner or data.is_active is False) and await UserService.is_last_active_owner(db, membership):
+        raise HTTPException(status_code=409, detail=LAST_OWNER_ERROR)
+
     was_active = membership.is_active
     role_changed = data.role is not None and data.role != membership.role
     if data.role is not None:
