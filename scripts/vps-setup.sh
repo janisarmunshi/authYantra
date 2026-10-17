@@ -53,21 +53,21 @@ else
 fi
 
 echo "=== Setting up nginx ==="
-ln -sf "$DEPLOY_DIR/nginx/auth.marketyantra.com.conf" /etc/nginx/sites-enabled/auth.marketyantra.com.conf
-ln -sf "$DEPLOY_DIR/nginx/beta.auth.marketyantra.com.conf" /etc/nginx/sites-enabled/beta.auth.marketyantra.com.conf
+ln -sf "$DEPLOY_DIR/nginx/auth.marketmantra.tech.conf" /etc/nginx/sites-enabled/auth.marketmantra.tech.conf
+ln -sf "$DEPLOY_DIR/nginx/beta.auth.marketmantra.tech.conf" /etc/nginx/sites-enabled/beta.auth.marketmantra.tech.conf
 rm -f /etc/nginx/sites-enabled/default
 
 echo "=== Obtaining SSL certificates ==="
 echo "Run these after DNS is pointing to this server:"
-echo "  certbot --nginx -d auth.marketyantra.com"
-echo "  certbot --nginx -d beta.auth.marketyantra.com"
+echo "  certbot --nginx -d auth.marketmantra.tech"
+echo "  certbot --nginx -d beta.auth.marketmantra.tech"
 
 echo ""
 echo "=== Setup complete ==="
 echo "Next steps:"
-echo "  1. Add DNS A records: auth.marketyantra.com → 103.212.121.121"
-echo "                        beta.auth.marketyantra.com → 103.212.121.121"
-echo "  2. Run: certbot --nginx -d auth.marketyantra.com -d beta.auth.marketyantra.com"
+echo "  1. Add DNS A records: auth.marketmantra.tech → 103.212.121.121"
+echo "                        beta.auth.marketmantra.tech → 103.212.121.121"
+echo "  2. Run: certbot --nginx -d auth.marketmantra.tech -d beta.auth.marketmantra.tech"
 echo "  3. Run: nginx -t && systemctl reload nginx"
 echo "  4. Add GitHub secrets (see deploy.yml comments)"
 echo "  5. Use the second argument to choose branch: main or dev"

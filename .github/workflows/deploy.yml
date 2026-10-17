@@ -30,12 +30,12 @@ jobs:
             echo "ENVIRONMENT=prod" >> $GITHUB_ENV
             echo "IMAGE_TAG=prod-latest" >> $GITHUB_ENV
             echo "COMPOSE_FILE=docker-compose.prod.yml" >> $GITHUB_ENV
-            echo "DOMAIN=auth.marketyantra.com" >> $GITHUB_ENV
+            echo "DOMAIN=auth.marketmantra.tech" >> $GITHUB_ENV
           else
             echo "ENVIRONMENT=beta" >> $GITHUB_ENV
             echo "IMAGE_TAG=beta-latest" >> $GITHUB_ENV
             echo "COMPOSE_FILE=docker-compose.beta.yml" >> $GITHUB_ENV
-            echo "DOMAIN=beta.auth.marketyantra.com" >> $GITHUB_ENV
+            echo "DOMAIN=beta.auth.marketmantra.tech" >> $GITHUB_ENV
           fi
 
       # ── Build & push Docker image ─────────────────────────────────────────

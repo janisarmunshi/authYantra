@@ -134,6 +134,10 @@ class Settings(BaseSettings):
     # ── Frontend & CORS ────────────────────────────────────────────────────────
     # FRONTEND_URL: the authYantra UI (Vite dev: 5173, prod: your domain)
     FRONTEND_URL: str = "http://localhost:5173"
+    # ISSUER: the fixed `iss` claim on every token this service issues, and the
+    # OIDC discovery `issuer`. Resource servers (WorthWise, docParse, ...) hardcode
+    # this string and compare it exactly — keep it fixed, not derived per-request.
+    ISSUER: str = "http://localhost:8000"
     # CORS_ORIGINS: comma-separated list of allowed origins.
     # In production, set explicitly — never use "*".
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"

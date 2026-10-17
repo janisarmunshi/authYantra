@@ -74,10 +74,13 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _build_id_token(user: User, org_id: Optional[UUID], nonce: Optional[str], client_id: str, request_base_url: str = "") -> str:
-    """Build a minimal OIDC ID token (HS256). Issuer is the IAM service base URL."""
+def _build_id_token(user: User, org_id: Optional[UUID], nonce: Optional[str], client_id: str) -> str:
+    """Build a minimal OIDC ID token. Issuer is the fixed ``settings.ISSUER`` —
+    resource servers hardcode this value and compare it exactly, so it must not
+    vary with the request's Host header (e.g. behind a proxy or alternate domain).
+    """
     now = _now_utc()
-    issuer = request_base_url.rstrip("/") if request_base_url else settings.FRONTEND_URL
+    issuer = settings.ISSUER
     claims: dict = {
         "iss": issuer,
         "sub": str(user.id),
@@ -315,8 +318,9 @@ async def token(
             auth_code.org_id,
             roles,
             email=user.email,
+            aud=app.client_id,
         )
-        refresh_tok = TokenService.create_refresh_token(user.id, auth_code.org_id)
+        refresh_tok = TokenService.create_refresh_token(user.id, auth_code.org_id, aud=app.client_id)
 
         db.add(RefreshToken(
             user_id=user.id,
@@ -328,8 +332,7 @@ async def token(
         scopes = auth_code.scopes or []
         id_token = None
         if "openid" in scopes:
-            base_url = str(request.base_url).rstrip("/")
-            id_token = _build_id_token(user, auth_code.org_id, auth_code.nonce, client_id, base_url)
+            id_token = _build_id_token(user, auth_code.org_id, auth_code.nonce, client_id)
 
         return JSONResponse({
             "access_token": access_tok,
@@ -347,7 +350,7 @@ async def token(
 
         # Issue a token scoped to the app's org, no user subject
         access_tok = TokenService.create_access_token(
-            app.organization_id, app.organization_id, ["service"]
+            app.organization_id, app.organization_id, ["service"], aud=app.client_id
         )
         return JSONResponse({
             "access_token": access_tok,
@@ -387,8 +390,8 @@ async def token(
         # Rotate tokens
         rt.is_revoked = True
         roles = await UserService.get_user_roles(db, user_id)
-        new_access = TokenService.create_access_token(user_id, org_id, roles, email=user.email)
-        new_refresh = TokenService.create_refresh_token(user_id, org_id)
+        new_access = TokenService.create_access_token(user_id, org_id, roles, email=user.email, aud=app.client_id)
+        new_refresh = TokenService.create_refresh_token(user_id, org_id, aud=app.client_id)
         db.add(RefreshToken(
             user_id=user_id,
             token_hash=TokenService.hash_token(new_refresh),
@@ -465,6 +468,8 @@ async def introspect(
         "roles": payload.get("roles", []),
         "exp": payload.get("exp"),
         "iat": payload.get("iat"),
+        "iss": payload.get("iss"),
+        "aud": payload.get("aud"),
         "token_type": "access_token",
     })
 

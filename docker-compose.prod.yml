@@ -48,8 +48,8 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD}
       EMAIL_FROM: ${EMAIL_FROM}
       EMAIL_FROM_NAME: authYantra
-      FRONTEND_URL: https://auth.marketyantra.com
-      CORS_ORIGINS: '["https://auth.marketyantra.com"]'
+      FRONTEND_URL: https://auth.marketmantra.tech
+      CORS_ORIGINS: '["https://auth.marketmantra.tech"]'
     depends_on:
       postgres-prod:
         condition: service_healthy

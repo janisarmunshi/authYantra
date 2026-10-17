@@ -84,26 +84,39 @@ class TokenService:
         organization_id: Optional[UUID],
         roles: list,
         email: Optional[str] = None,
+        aud: Optional[str] = None,
     ) -> str:
+        """``aud`` should be the OAuth client_id for tokens issued via /oauth/token.
+        Omit it (or pass None) for authYantra's own first-party session tokens —
+        it defaults to authYantra's own issuer, meaning "audience: authYantra itself".
+        """
         expires_delta = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
         data: Dict[str, Any] = {
             "sub": str(user_id),
             "org_id": str(organization_id) if organization_id else None,
             "roles": roles,
             "type": "access",
+            "iss": settings.ISSUER,
+            "aud": aud or settings.ISSUER,
         }
         if email:
             data["email"] = email
         return TokenService._create_token(data=data, expires_delta=expires_delta)
 
     @staticmethod
-    def create_refresh_token(user_id: UUID, organization_id: Optional[UUID]) -> str:
+    def create_refresh_token(
+        user_id: UUID,
+        organization_id: Optional[UUID],
+        aud: Optional[str] = None,
+    ) -> str:
         expires_delta = timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
         return TokenService._create_token(
             data={
                 "sub": str(user_id),
                 "org_id": str(organization_id) if organization_id else None,
                 "type": "refresh",
+                "iss": settings.ISSUER,
+                "aud": aud or settings.ISSUER,
             },
             expires_delta=expires_delta,
         )
@@ -121,19 +134,31 @@ class TokenService:
             headers=headers or None,
         )
 
+    # Tokens now carry `iss`/`aud` (added for external OIDC resource servers like
+    # WorthWise/docParse, which verify those claims themselves). authYantra's own
+    # internal verification stays claim-agnostic — it only cares about `sub`/`type`/
+    # `exp` — so audience/issuer checking must be explicitly disabled here, since
+    # python-jose raises JWTClaimsError for any `aud`/`iss` claim present in the
+    # token unless the caller opts into verifying it.
+    _DECODE_OPTIONS = {"verify_aud": False, "verify_iss": False}
+
     @staticmethod
     def verify_token(token: str) -> Optional[Dict[str, Any]]:
         """Verify token.  Tries RS256 first (if keys configured), then HS256."""
         alg = _algorithm()
         try:
-            return jwt.decode(token, _verification_key(), algorithms=[alg])
+            return jwt.decode(
+                token, _verification_key(), algorithms=[alg], options=TokenService._DECODE_OPTIONS
+            )
         except JWTError:
             pass
         # During migration a server may have RS256 configured but still receive
         # old HS256 tokens issued before the key switch.
         if alg == "RS256":
             try:
-                return jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=["HS256"])
+                return jwt.decode(
+                    token, settings.JWT_SECRET_KEY, algorithms=["HS256"], options=TokenService._DECODE_OPTIONS
+                )
             except JWTError:
                 pass
         return None

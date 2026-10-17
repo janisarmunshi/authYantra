@@ -4,6 +4,7 @@ import { AppLayout } from '@/components/layout/AppLayout'
 import { LoginPage } from '@/pages/auth/LoginPage'
 import { ForgotPasswordPage } from '@/pages/auth/ForgotPasswordPage'
 import { ResetPasswordPage } from '@/pages/auth/ResetPasswordPage'
+import { GoogleCallbackPage } from '@/pages/auth/GoogleCallbackPage'
 import { DashboardPage } from '@/pages/DashboardPage'
 import { OrganizationsPage } from '@/pages/organizations/OrganizationsPage'
 import { OrganizationDetailPage } from '@/pages/organizations/OrganizationDetailPage'
@@ -38,6 +39,8 @@ function App() {
       <Route path="/reset-password" element={<ResetPasswordPage />} />
       {/* Public OAuth consent page — no auth wrapper, handles its own login */}
       <Route path="/oauth/consent" element={<OAuthConsentPage />} />
+      {/* Google OAuth redirect target — exchanges code for tokens */}
+      <Route path="/oauth/google/callback" element={<GoogleCallbackPage />} />
 
       <Route
         path="/"

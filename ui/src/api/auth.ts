@@ -48,4 +48,29 @@ export const authApi = {
 
   deactivateMe: () =>
     apiClient.patch('/auth/me/deactivate').then((r) => r.data),
+
+  // ── Google OAuth 2.0 social login ──────────────────────────────────────────
+  googleAuthorize: (redirect_uri: string, orgId?: string) =>
+    apiClient
+      .get<{ authorization_url: string; state: string }>('/auth/google/authorize', {
+        params: { redirect_uri, ...(orgId ? { org_id: orgId } : {}) },
+      })
+      .then((r) => r.data),
+
+  googleCallback: (code: string, state: string) =>
+    apiClient
+      .get<GoogleCallbackResponse>('/auth/google/callback', { params: { code, state } })
+      .then((r) => r.data),
+}
+
+export interface GoogleCallbackResponse {
+  access_token: string
+  refresh_token: string
+  token_type: string
+  expires_in: number
+  user_id: string
+  email: string
+  name?: string
+  picture?: string
+  organization_id?: string | null
 }
