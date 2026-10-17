@@ -35,8 +35,12 @@ export function GoogleCallbackPage() {
       return
     }
 
+    // The state stored before the redirect is mandatory: a callback this browser
+    // did not start (login CSRF) is refused before any code exchange.
     const expectedState = sessionStorage.getItem(STATE_KEY)
-    if (expectedState && expectedState !== state) {
+    if (!expectedState || expectedState !== state) {
+      sessionStorage.removeItem(STATE_KEY)
+      sessionStorage.removeItem(PENDING_CONSENT_KEY)
       setError('Security check failed (state mismatch). Please try signing in again.')
       return
     }

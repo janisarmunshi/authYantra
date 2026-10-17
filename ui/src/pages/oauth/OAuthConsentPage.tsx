@@ -199,8 +199,7 @@ export function OAuthConsentPage() {
     setGoogleLoading(true)
     try {
       // GoogleCallbackPage sends the user back here once tokens are stored.
-      sessionStorage.setItem(PENDING_CONSENT_KEY, window.location.href)
-      await startGoogleLogin()
+      await startGoogleLogin({ resumeConsentUrl: window.location.href })
     } catch (err: unknown) {
       sessionStorage.removeItem(PENDING_CONSENT_KEY)
       setErrorMsg(googleErrorMessage(err))
