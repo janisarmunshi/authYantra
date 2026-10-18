@@ -12,7 +12,7 @@ from sqlalchemy import select
 from config import get_settings
 from database import get_db_session
 from models import (
-    OrgInvite, PasswordResetToken, RefreshToken, RegisteredApp,
+    AppTenant, OrgInvite, PasswordResetToken, RefreshToken, RegisteredApp,
     User, UserOrganization,
 )
 from schemas import (
@@ -334,15 +334,31 @@ async def mfa_challenge(
 
 @router.get("/my-orgs", response_model=list[OrgSummary])
 async def my_orgs(
+    client_id: Optional[str] = Query(None),
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
+    """The caller's active memberships; with ``client_id``, only active orgs that are
+    tenants of that app (so an app's org switcher never offers an org it cannot use)."""
     user_info = TokenService.verify_access_token(
         TokenService.get_token_from_header(authorization)
     )
     if not user_info:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     memberships = await UserService.get_user_memberships(db, UUID(user_info["sub"]))
+    if client_id:
+        app = (await db.execute(
+            select(RegisteredApp).where(RegisteredApp.client_id == client_id)
+        )).scalar_one_or_none()
+        if app is None:
+            raise HTTPException(status_code=404, detail="Unknown client_id")
+        tenant_ids = set((await db.execute(
+            select(AppTenant.org_id).where(AppTenant.app_id == app.id)
+        )).scalars().all())
+        memberships = [
+            m for m in memberships
+            if m.org_id in tenant_ids and m.organization is not None and m.organization.is_active
+        ]
     return _org_summaries(memberships)
 
 
