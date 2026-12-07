@@ -62,7 +62,7 @@ export interface UpdateEntraIdRequest {
   client_secret: string
 }
 
-export type MembershipRole = 'owner' | 'admin' | 'developer' | 'auditor' | 'billing' | 'member'
+export type MembershipRole = 'owner' | 'admin' | 'editor' | 'viewer' | 'developer' | 'auditor' | 'billing' | 'member'
 
 // ─── Identity Providers ───────────────────────────────────────────────────────
 

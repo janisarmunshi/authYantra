@@ -1,0 +1,22 @@
+import { describe, expect, it } from 'vitest'
+import { roleGroups, roleLabel, ROLE_HINTS, WORTHWISE_ROLES } from '../orgRoles'
+
+describe('org roles', () => {
+  it('offers editor and viewer, which WorthWise organizations need', () => {
+    const flat = roleGroups({ includeOwner: true }).flatMap((g) => g.roles)
+    expect(flat).toEqual(expect.arrayContaining(['owner', 'admin', 'editor', 'viewer']))
+  })
+  it('puts the WorthWise roles first, and holds back owner from an invite', () => {
+    const invite = roleGroups({ includeOwner: false })
+    expect(invite[0].label).toBe('WorthWise roles')
+    expect(invite[0].roles).toEqual(['admin', 'editor', 'viewer'])
+    expect(roleGroups({ includeOwner: true })[0].roles).toEqual(['owner', 'admin', 'editor', 'viewer'])
+  })
+  it('keeps the other roles for organizations that are not WorthWise tenants', () => {
+    expect(roleGroups({ includeOwner: false })[1].roles).toEqual(['developer', 'auditor', 'billing', 'member'])
+  })
+  it('describes every WorthWise role and capitalises names', () => {
+    for (const r of WORTHWISE_ROLES) expect(ROLE_HINTS[r]).toBeTruthy()
+    expect(roleLabel('editor')).toBe('Editor')
+  })
+})

@@ -16,6 +16,7 @@ import { endpointsApi } from '@/api/endpoints'
 import { authApi } from '@/api/auth'
 import { useAuth } from '@/context/AuthContext'
 import { isAllowedReturnTo } from '@/lib/returnTo'
+import { ROLE_HINTS, roleGroups, roleLabel } from '@/constants/orgRoles'
 import type {
   OrgMember, RegisteredApp, Role, RegisteredEndpoint,
   ApplicationSSOProvider, OrgInvite,
@@ -37,6 +38,8 @@ const TABS: { id: TabId; label: string; icon: React.ElementType }[] = [
 const ROLE_COLORS: Record<string, string> = {
   owner: 'bg-violet-100 text-violet-700',
   admin: 'bg-indigo-100 text-indigo-700',
+  editor: 'bg-emerald-100 text-emerald-700',
+  viewer: 'bg-sky-100 text-sky-700',
   developer: 'bg-blue-100 text-blue-700',
   auditor: 'bg-teal-100 text-teal-700',
   billing: 'bg-amber-100 text-amber-700',
@@ -69,7 +72,7 @@ function Tag({ children, color }: { children: React.ReactNode; color?: string })
 function MembersTab({ orgId }: { orgId: string }) {
   const qc = useQueryClient()
   const [inviteEmail, setInviteEmail] = useState('')
-  const [inviteRole, setInviteRole] = useState('member')
+  const [inviteRole, setInviteRole] = useState('viewer')
   const [inviteError, setInviteError] = useState<string | null>(null)
   const [inviteSuccess, setInviteSuccess] = useState<string | null>(null)
 
@@ -138,8 +141,12 @@ function MembersTab({ orgId }: { orgId: string }) {
           />
           <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}
             className="px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-            {['admin', 'developer', 'auditor', 'billing', 'member'].map((r) => (
-              <option key={r} value={r}>{r.charAt(0).toUpperCase() + r.slice(1)}</option>
+            {roleGroups({ includeOwner: false }).map((g) => (
+              <optgroup key={g.label} label={g.label}>
+                {g.roles.map((r) => (
+                  <option key={r} value={r}>{roleLabel(r)}{ROLE_HINTS[r] ? ` (${ROLE_HINTS[r]})` : ''}</option>
+                ))}
+              </optgroup>
             ))}
           </select>
           <button
@@ -183,8 +190,12 @@ function MembersTab({ orgId }: { orgId: string }) {
                         onChange={(e) => updateMutation.mutate({ userId: m.user_id, data: { role: e.target.value } })}
                         className={`text-xs px-2 py-0.5 rounded font-medium border-0 cursor-pointer ${ROLE_COLORS[m.role] ?? 'bg-slate-100 text-slate-600'}`}
                       >
-                        {['owner', 'admin', 'developer', 'auditor', 'billing', 'member'].map((r) => (
-                          <option key={r} value={r}>{r}</option>
+                        {roleGroups({ includeOwner: true }).map((g) => (
+                          <optgroup key={g.label} label={g.label}>
+                            {g.roles.map((r) => (
+                              <option key={r} value={r}>{r}</option>
+                            ))}
+                          </optgroup>
                         ))}
                       </select>
                     </td>
