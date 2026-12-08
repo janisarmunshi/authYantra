@@ -7,6 +7,8 @@ import { authApi } from '@/api/auth'
 import { useAuth } from '@/context/AuthContext'
 import { loginSchema, registerSchema, type LoginForm, type RegisterForm } from '@/lib/authSchemas'
 import { startGoogleLogin, googleErrorMessage } from '@/lib/googleLogin'
+import { safeNextPath } from '@/lib/nextPath'
+import { errorMessage, registrationPayload } from '@/lib/registration'
 import type { OrgSummary } from '@/types'
 
 // ── Org selection overlay ─────────────────────────────────────────────────────
@@ -54,6 +56,8 @@ export function LoginPage() {
   const [searchParams] = useSearchParams()
   // If opened from an invite signup link, pre-fill register tab and carry token
   const inviteToken = searchParams.get('invite') ?? undefined
+  // after signing in, go back to the page that was asked for (an invitation link, for example)
+  const next = safeNextPath(searchParams.get('next')) ?? '/'
   const [tab, setTab] = useState<'login' | 'register'>(inviteToken ? 'register' : 'login')
   const [mfaState, setMfaState] = useState<{ token: string; orgId: string | null } | null>(null)
   const [mfaCode, setMfaCode] = useState('')
@@ -100,7 +104,7 @@ export function LoginPage() {
       }
 
       login(resp.access_token, resp.refresh_token)
-      navigate('/')
+      navigate(next)
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: unknown } } }
       const detail = e?.response?.data?.detail
@@ -127,7 +131,7 @@ export function LoginPage() {
         return
       }
       login(resp.access_token, resp.refresh_token)
-      navigate('/')
+      navigate(next)
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: unknown } } }
       const d = e?.response?.data?.detail
@@ -149,7 +153,7 @@ export function LoginPage() {
 
       const resp = await authApi.switchOrg(orgId)
       completeOrgSelection(resp.access_token, resp.refresh_token)
-      navigate('/')
+      navigate(next)
     } catch {
       setError('Failed to select organization. Please try again.')
     } finally {
@@ -161,7 +165,7 @@ export function LoginPage() {
     setError(null)
     setSuccess(null)
     try {
-      await authApi.register({ ...data, invite_token: inviteToken })
+      await authApi.register(registrationPayload(data, inviteToken))
       setSuccess(inviteToken
         ? 'Account created and you have joined the organization! You can now sign in.'
         : 'Account created! You can now sign in.')
@@ -170,7 +174,7 @@ export function LoginPage() {
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: unknown } } }
       const detail = e?.response?.data?.detail
-      setError(typeof detail === 'string' ? detail : 'Registration failed.')
+      setError(errorMessage(detail, 'Registration failed.'))
     }
   }
 
