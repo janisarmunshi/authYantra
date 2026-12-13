@@ -12,7 +12,7 @@ from sqlalchemy import select
 from config import get_settings
 from database import get_db_session
 from models import (
-    AppTenant, OrgInvite, PasswordResetToken, RefreshToken, RegisteredApp,
+    ADMIN_ROLES, AppTenant, OrgInvite, PasswordResetToken, RefreshToken, RegisteredApp,
     User, UserOrganization,
 )
 from schemas import (
@@ -360,6 +360,30 @@ async def my_orgs(
             if m.org_id in tenant_ids and m.organization is not None and m.organization.is_active
         ]
     return _org_summaries(memberships)
+
+
+@router.get("/console-access")
+async def console_access(
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Whether the caller may use the admin console: platform super user, or an active owner/admin
+    somewhere. Each admin screen still checks the org it acts on."""
+    from services.auth_service import AuthService  # local import: avoid cycles
+    user_info = TokenService.verify_access_token(TokenService.get_token_from_header(authorization))
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    user_id = user_info["sub"]
+    if await AuthService.is_super_user(db, user_id):
+        return {"allowed": True}
+    admin_somewhere = (await db.execute(
+        select(UserOrganization.org_id).where(
+            UserOrganization.user_id == UUID(user_id),
+            UserOrganization.is_active == True,  # noqa: E712
+            UserOrganization.role.in_(ADMIN_ROLES),
+        ).limit(1)
+    )).first()
+    return {"allowed": admin_somewhere is not None}
 
 
 class SwitchOrgRequest(BaseModel):

@@ -5,6 +5,7 @@ import { AppLayout } from '@/components/layout/AppLayout'
 import { LoginPage } from '@/pages/auth/LoginPage'
 import { AcceptInvitePage } from '@/pages/auth/AcceptInvitePage'
 import { loginFor } from '@/lib/nextPath'
+import { ConsoleGate } from '@/components/ConsoleGate'
 import { OAuthConsentPage } from '@/pages/oauth/OAuthConsentPage'
 import { Loader2 } from 'lucide-react'
 
@@ -35,7 +36,7 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
   }
 
   // signed out: sign in, then come back to the page that was asked for
-  return isAuthenticated ? <>{children}</> : <Navigate to={loginFor(`${location.pathname}${location.search}`)} replace />
+  return isAuthenticated ? <ConsoleGate>{children}</ConsoleGate> : <Navigate to={loginFor(`${location.pathname}${location.search}`)} replace />
 }
 
 /** Invitation emails for new people link to /register?invite=…; the sign-in page carries it. */
