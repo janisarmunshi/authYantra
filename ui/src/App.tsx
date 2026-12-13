@@ -1,23 +1,26 @@
+import { Suspense, lazy } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { LoginPage } from '@/pages/auth/LoginPage'
-import { ForgotPasswordPage } from '@/pages/auth/ForgotPasswordPage'
-import { ResetPasswordPage } from '@/pages/auth/ResetPasswordPage'
-import { GoogleCallbackPage } from '@/pages/auth/GoogleCallbackPage'
 import { AcceptInvitePage } from '@/pages/auth/AcceptInvitePage'
 import { loginFor } from '@/lib/nextPath'
-import { DashboardPage } from '@/pages/DashboardPage'
-import { OrganizationsPage } from '@/pages/organizations/OrganizationsPage'
-import { OrganizationDetailPage } from '@/pages/organizations/OrganizationDetailPage'
-import { UsersPage } from '@/pages/users/UsersPage'
-import { RolesPage } from '@/pages/roles/RolesPage'
-import { EndpointsPage } from '@/pages/endpoints/EndpointsPage'
-import { AppsPage } from '@/pages/apps/AppsPage'
-import { ProfilePage } from '@/pages/ProfilePage'
-import { AuditLogsPage } from '@/pages/audit/AuditLogsPage'
 import { OAuthConsentPage } from '@/pages/oauth/OAuthConsentPage'
 import { Loader2 } from 'lucide-react'
+
+// the admin screens load when opened; signing in only needs the sign-in and consent pages
+const ForgotPasswordPage = lazy(() => import('@/pages/auth/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })))
+const ResetPasswordPage = lazy(() => import('@/pages/auth/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage })))
+const GoogleCallbackPage = lazy(() => import('@/pages/auth/GoogleCallbackPage').then((m) => ({ default: m.GoogleCallbackPage })))
+const DashboardPage = lazy(() => import('@/pages/DashboardPage').then((m) => ({ default: m.DashboardPage })))
+const OrganizationsPage = lazy(() => import('@/pages/organizations/OrganizationsPage').then((m) => ({ default: m.OrganizationsPage })))
+const OrganizationDetailPage = lazy(() => import('@/pages/organizations/OrganizationDetailPage').then((m) => ({ default: m.OrganizationDetailPage })))
+const UsersPage = lazy(() => import('@/pages/users/UsersPage').then((m) => ({ default: m.UsersPage })))
+const RolesPage = lazy(() => import('@/pages/roles/RolesPage').then((m) => ({ default: m.RolesPage })))
+const EndpointsPage = lazy(() => import('@/pages/endpoints/EndpointsPage').then((m) => ({ default: m.EndpointsPage })))
+const AppsPage = lazy(() => import('@/pages/apps/AppsPage').then((m) => ({ default: m.AppsPage })))
+const ProfilePage = lazy(() => import('@/pages/ProfilePage').then((m) => ({ default: m.ProfilePage })))
+const AuditLogsPage = lazy(() => import('@/pages/audit/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })))
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuth()
@@ -43,6 +46,7 @@ function RegisterRedirect() {
 
 function App() {
   return (
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-slate-400" /></div>}>
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterRedirect />} />
@@ -78,6 +82,7 @@ function App() {
       {/* Catch-all */}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
   )
 }
 

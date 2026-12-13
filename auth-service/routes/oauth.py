@@ -23,6 +23,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
+import asyncio
 from passlib.context import CryptContext
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -286,7 +287,7 @@ async def token(
             raise HTTPException(status_code=401, detail="Client is confidential but has no configured client_secret")
         if not client_secret:
             raise HTTPException(status_code=401, detail="client_secret required")
-        if not _pwd.verify(client_secret, app.client_secret_hash):
+        if not await asyncio.to_thread(_pwd.verify, client_secret, app.client_secret_hash):
             raise HTTPException(status_code=401, detail="Invalid client_secret")
 
     # ── Authorization Code ────────────────────────────────────────────
@@ -453,7 +454,7 @@ async def introspect(
     app = await _get_app_by_client_id(db, client_id)
     if not app:
         raise HTTPException(status_code=401, detail="Unknown client_id")
-    if app.is_confidential and (not client_secret or not _pwd.verify(client_secret, app.client_secret_hash or "")):
+    if app.is_confidential and (not client_secret or not await asyncio.to_thread(_pwd.verify, client_secret, app.client_secret_hash or "")):
         raise HTTPException(status_code=401, detail="Invalid client credentials")
 
     payload = TokenService.verify_access_token(token)

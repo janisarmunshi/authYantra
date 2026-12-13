@@ -802,7 +802,7 @@ async def change_password(
         raise HTTPException(status_code=401, detail="User not found")
     if not user.password_hash:
         raise HTTPException(status_code=400, detail="Cannot change password for SSO users")
-    if not UserService.verify_password(password_data.old_password, user.password_hash):
+    if not await UserService.averify_password(password_data.old_password, user.password_hash):
         raise HTTPException(status_code=401, detail="Incorrect current password")
     success, error = await UserService.update_password(db, user.id, password_data.new_password)
     if not success:

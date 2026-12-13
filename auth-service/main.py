@@ -138,6 +138,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# compress responses (the console's script is ~580 KB uncompressed)
+from starlette.middleware.gzip import GZipMiddleware
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
 # ── Routers ──────────────────────────────────────────────────────────────────
 app.include_router(auth.router)
 app.include_router(health.router)
@@ -169,7 +173,7 @@ _STATIC_DIR = Path(__file__).parent / "static"
 async def root():
     index_file = _STATIC_DIR / "index.html"
     if index_file.is_file():
-        return FileResponse(index_file)
+        return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
     return {
         "name": settings.APP_NAME,
         "service": settings.APP_NAME,
@@ -192,10 +196,13 @@ if (_STATIC_DIR / "index.html").is_file():
             return Response(status_code=403)
 
         if requested.is_file():
+            # built files carry a hash in their name, so they can be kept for a year
+            if _path.startswith("assets/"):
+                return FileResponse(requested, headers={"Cache-Control": "public, max-age=31536000, immutable"})
             return FileResponse(requested)
 
-        # Unknown path → SPA fallback
-        return FileResponse(_STATIC_DIR / "index.html")
+        # Unknown path → SPA fallback (always re-checked, so a new release is picked up)
+        return FileResponse(_STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 if __name__ == "__main__":

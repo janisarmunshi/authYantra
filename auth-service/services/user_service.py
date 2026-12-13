@@ -1,3 +1,4 @@
+import asyncio
 from passlib.context import CryptContext
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -26,6 +27,15 @@ class UserService:
         return pwd_context.verify(plain_password, hashed_password)
 
     @staticmethod
+    async def ahash_password(password: str) -> str:
+        """Hash off the event loop: bcrypt takes a few hundred ms and would stall every other request."""
+        return await asyncio.to_thread(pwd_context.hash, password)
+
+    @staticmethod
+    async def averify_password(plain_password: str, hashed_password: str) -> bool:
+        return await asyncio.to_thread(pwd_context.verify, plain_password, hashed_password)
+
+    @staticmethod
     async def register_user(
         db: AsyncSession,
         email: str,
@@ -52,7 +62,7 @@ class UserService:
                 email=email,
                 username=username,
                 organization_id=organization_id,
-                password_hash=UserService.hash_password(password),
+                password_hash=await UserService.ahash_password(password),
                 is_active=True,
             )
             db.add(new_user)
@@ -93,7 +103,7 @@ class UserService:
                 return None, "Invalid email or password"
             if not user.password_hash:
                 return None, "This account uses SSO authentication only"
-            if not UserService.verify_password(password, user.password_hash):
+            if not await UserService.averify_password(password, user.password_hash):
                 return None, "Invalid email or password"
             return user, None
         except Exception as e:
@@ -327,7 +337,7 @@ class UserService:
             user = result.scalar_one_or_none()
             if not user:
                 return False, "User not found"
-            user.password_hash = UserService.hash_password(new_password)
+            user.password_hash = await UserService.ahash_password(new_password)
             await db.commit()
             return True, None
         except Exception as e:

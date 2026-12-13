@@ -1,0 +1,1 @@
+import{t as e}from"./client-DXxIsArg.js";var t={list:t=>e.get(`/endpoints/${t}`).then(e=>e.data),register:(t,n)=>e.post(`/endpoints/${t}/register`,n).then(e=>e.data)};export{t};

@@ -1,4 +1,6 @@
 """Organization, membership, application, endpoint, and SSO management routes."""
+import asyncio
+import logging
 
 import hashlib
 import secrets
@@ -35,6 +37,20 @@ from services.auth_service import AuthService
 from services.audit_service import AuditService
 from services.crypto_service import encrypt_json, decrypt_json, encrypt, decrypt
 from services.email_service import send_invite_email
+
+_background: set = set()
+
+
+def _in_background(coro) -> None:
+    """Run a coroutine without making the request wait; a failure is logged, never raised."""
+    async def _run():
+        try:
+            await coro
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger(__name__).warning("Background task failed: %s", e)
+    task = asyncio.ensure_future(_run())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
 from services.tenant_service import TenantService, WORTHWISE_ORG_ROLES
 from services.token_issuance import assert_user_may_get_tokens
 from services.token_service import TokenService
@@ -623,17 +639,14 @@ async def invite_member(
     else:
         invite_link = f"{settings.FRONTEND_URL}/accept-invite?token={raw_token}"
 
-    try:
-        await send_invite_email(
-            to_email=email,
-            org_name=org.name,
-            invite_link=invite_link,
-            role=data.role,
-            expires_hours=INVITE_EXPIRE_HOURS,
-        )
-    except Exception as e:
-        import logging
-        logging.getLogger(__name__).warning("Failed to send invite email: %s", e)
+    # the mail server can take seconds: send in the background so the invite returns at once
+    _in_background(send_invite_email(
+        to_email=email,
+        org_name=org.name,
+        invite_link=invite_link,
+        role=data.role,
+        expires_hours=INVITE_EXPIRE_HOURS,
+    ))
 
     await AuditService.log(
         db, "org.invite_sent", org_id=org_id, user_id=UUID(user_info["user_id"]),
