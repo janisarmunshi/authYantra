@@ -42,6 +42,7 @@ export interface OrgInvite {
   invite_type: 'membership' | 'signup'
   expires_at: string
   accepted_at: string | null
+  expired?: boolean
 }
 
 export interface CreateOrganizationRequest {

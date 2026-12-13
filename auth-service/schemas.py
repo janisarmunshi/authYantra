@@ -121,6 +121,7 @@ class OrgInviteResponse(BaseModel):
     invite_type: str
     expires_at: datetime
     accepted_at: Optional[datetime]
+    expired: bool = False
 
 
 # ── User ──────────────────────────────────────────────────────────────────────

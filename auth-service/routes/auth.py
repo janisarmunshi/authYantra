@@ -101,8 +101,19 @@ async def register(
     """
     Register a new user.
     If invite_token is provided (from email link), the user is automatically
-    added to the inviting organization after registration.
+    added to the inviting organization after registration. An expired invitation is refused
+    before anything is created, so the person can ask for a new link instead of ending up
+    with an account that belongs nowhere.
     """
+    raw_invite = invite_token or user_data.invite_token
+    if raw_invite:
+        pending = (await db.execute(select(OrgInvite).where(
+            OrgInvite.token_hash == hashlib.sha256(raw_invite.encode()).hexdigest(),
+            OrgInvite.accepted_at.is_(None),
+        ))).scalar_one_or_none()
+        if pending is not None and pending.expires_at <= datetime.utcnow():
+            raise HTTPException(status_code=410, detail="invite_expired")
+
     user, error = await UserService.register_user(
         db=db,
         email=user_data.email,
@@ -504,7 +515,7 @@ async def accept_invite(
     if not invite:
         raise HTTPException(status_code=400, detail="Invalid or already-used invite token")
     if invite.expires_at < datetime.utcnow():
-        raise HTTPException(status_code=400, detail="Invite has expired")
+        raise HTTPException(status_code=410, detail="invite_expired")
     if invite.invite_type == "signup":
         raise HTTPException(status_code=400, detail="This invite requires account registration first.")
 
@@ -528,6 +539,51 @@ async def accept_invite(
     )
     await db.commit()
     return {"message": "You have joined the organization", "org_id": str(invite.org_id)}
+
+
+class NewInviteLinkRequest(BaseModel):
+    token: str
+
+
+@router.post("/invites/request-new-link")
+@limiter.limit("10/minute")
+async def request_new_invite_link(
+    request: Request,
+    body: NewInviteLinkRequest,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """The person holding an expired (or replaced) invitation link asks for a fresh one.
+
+    The new link goes only to the address the invitation was sent to, and the answer is the same
+    whether or not the token was known, so nothing about the invitation is revealed.
+    """
+    from services import invite_service  # local import: avoid cycles
+    old = (await db.execute(select(OrgInvite).where(
+        OrgInvite.token_hash == invite_service.token_hash(body.token)))).scalar_one_or_none()
+    if old is None:
+        return {"sent": True}
+    joined = (await db.execute(
+        select(UserOrganization).join(User, User.id == UserOrganization.user_id).where(
+            UserOrganization.org_id == old.org_id,
+            User.email == old.invited_email,
+            UserOrganization.is_active == True,  # noqa: E712
+        )
+    )).first()
+    if joined is not None:
+        return {"sent": True}
+    if await invite_service.recent_count(db, old.org_id, old.invited_email) >= invite_service.NEW_LINKS_PER_HOUR:
+        raise HTTPException(status_code=429, detail="Too many requests for this invitation. Try again in an hour.")
+    invite, raw = await invite_service.issue(
+        db, org_id=old.org_id, email=old.invited_email, role=old.role,
+        invite_type=old.invite_type or "membership", invited_by=old.invited_by_user_id,
+    )
+    await invite_service.email_invite(db, invite, raw)
+    await AuditService.log(
+        db, "org.invite_link_requested", org_id=old.org_id, resource_type="org",
+        resource_id=str(old.org_id), details={"invited_email": old.invited_email},
+    )
+    await db.commit()
+    return {"sent": True}
 
 
 # ---------------------------------------------------------------------------

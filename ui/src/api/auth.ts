@@ -29,6 +29,8 @@ export const authApi = {
   getMe: () => apiClient.get<User>('/auth/me').then((r) => r.data),
 
   myOrgs: () => apiClient.get<OrgSummary[]>('/auth/my-orgs').then((r) => r.data),
+  requestNewInviteLink: (token: string) =>
+    apiClient.post<{ sent: boolean }>('/auth/invites/request-new-link', { token }).then((r) => r.data),
   consoleAccess: () => apiClient.get<{ allowed: boolean }>('/auth/console-access').then((r) => r.data),
 
   switchOrg: (orgId: string) =>

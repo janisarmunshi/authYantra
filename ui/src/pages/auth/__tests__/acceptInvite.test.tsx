@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 
 const accept = vi.fn()
@@ -7,7 +7,8 @@ const logout = vi.fn()
 const switchOrg = vi.fn()
 const completeOrgSelection = vi.fn()
 let auth = { isAuthenticated: true, isLoading: false, logout, completeOrgSelection }
-vi.mock('@/api/auth', () => ({ authApi: { acceptInvite: (t: string) => accept(t), switchOrg: (o: string) => switchOrg(o) } }))
+const requestNew = vi.fn()
+vi.mock('@/api/auth', () => ({ authApi: { acceptInvite: (t: string) => accept(t), switchOrg: (o: string) => switchOrg(o), requestNewInviteLink: (t: string) => requestNew(t) } }))
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => auth }))
 
 import { AcceptInvitePage } from '@/pages/auth/AcceptInvitePage'
@@ -39,7 +40,7 @@ describe('AcceptInvitePage', () => {
     expect(await screen.findByText(/you have joined the organization/i)).toBeInTheDocument()
     expect(accept).toHaveBeenCalledTimes(1)
     expect(accept).toHaveBeenCalledWith('tok123')
-    expect(screen.getByRole('link', { name: /go to authyantra/i })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /go to authyantra/i })).not.toBeInTheDocument()
   })
 
   it('moves the session into the organization they just joined', async () => {
@@ -85,5 +86,23 @@ describe('AcceptInvitePage', () => {
     const signOut = await screen.findByRole('button', { name: /sign out/i })
     signOut.click()
     expect(logout).toHaveBeenCalled()
+  })
+
+  it('offers a new link when the invitation expired, sent to the invited address', async () => {
+    accept.mockRejectedValue({ response: { data: { detail: 'invite_expired' } } })
+    requestNew.mockResolvedValue({ sent: true })
+    open('/accept-invite?token=old1')
+    expect(await screen.findByText(/this invitation has expired/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /send me a new link/i }))
+    expect(await screen.findByText(/a new link is on its way/i)).toBeInTheDocument()
+    expect(requestNew).toHaveBeenCalledWith('old1')
+  })
+
+  it('says to wait when too many links were asked for', async () => {
+    accept.mockRejectedValue({ response: { data: { detail: 'invite_expired' } } })
+    requestNew.mockRejectedValue({ response: { status: 429 } })
+    open('/accept-invite?token=old2')
+    fireEvent.click(await screen.findByRole('button', { name: /send me a new link/i }))
+    expect(await screen.findByText(/try again in an hour/i)).toBeInTheDocument()
   })
 })

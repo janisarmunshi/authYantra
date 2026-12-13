@@ -43,6 +43,8 @@ export const organizationsApi = {
   invite: (orgId: string, email: string, role: string) =>
     apiClient.post<OrgInvite>(`/orgs/${orgId}/invite`, { email, role }).then((r) => r.data),
 
+  resendInvite: (orgId: string, inviteId: string) =>
+    apiClient.post<OrgInvite>(`/orgs/${orgId}/invites/${inviteId}/resend`).then((r) => r.data),
   listInvites: (orgId: string) =>
     apiClient.get<OrgInvite[]>(`/orgs/${orgId}/invites`).then((r) => r.data),
 

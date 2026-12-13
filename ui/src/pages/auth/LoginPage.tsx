@@ -8,6 +8,7 @@ import { useAuth } from '@/context/AuthContext'
 import { loginSchema, registerSchema, type LoginForm, type RegisterForm } from '@/lib/authSchemas'
 import { startGoogleLogin, googleErrorMessage } from '@/lib/googleLogin'
 import { safeNextPath } from '@/lib/nextPath'
+import { RequestNewLink } from '@/components/RequestNewLink'
 import { errorMessage, registrationPayload } from '@/lib/registration'
 import type { OrgSummary } from '@/types'
 
@@ -69,6 +70,7 @@ export function LoginPage() {
   const [mfaLoading, setMfaLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
+  const [inviteExpired, setInviteExpired] = useState(false)
   const [selectingOrg, setSelectingOrg] = useState(false)
   const [pendingOrgs, setPendingOrgsLocal] = useState<OrgSummary[] | null>(null)
   const [pendingTokens, setPendingTokens] = useState<{ access: string; refresh: string } | null>(null)
@@ -183,6 +185,7 @@ export function LoginPage() {
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: unknown } } }
       const detail = e?.response?.data?.detail
+      if (detail === 'invite_expired') { setInviteExpired(true); return }
       setError(errorMessage(detail, 'Registration failed.'))
     }
   }
@@ -255,6 +258,12 @@ export function LoginPage() {
                 ))}
               </div>
 
+              {inviteExpired && inviteToken && (
+                <div className="p-3 mb-5 bg-amber-50 border border-amber-200 rounded-lg space-y-3">
+                  <p className="text-sm text-amber-800">This invitation has expired. Ask for a new link and use it to create your account.</p>
+                  <RequestNewLink token={inviteToken} />
+                </div>
+              )}
               {error && (
                 <div className="flex items-start gap-2 p-3 mb-5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm">
                   <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" /><span>{error}</span>

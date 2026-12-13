@@ -36,21 +36,9 @@ from schemas import (
 from services.auth_service import AuthService
 from services.audit_service import AuditService
 from services.crypto_service import encrypt_json, decrypt_json, encrypt, decrypt
-from services.email_service import send_invite_email
 
-_background: set = set()
-
-
-def _in_background(coro) -> None:
-    """Run a coroutine without making the request wait; a failure is logged, never raised."""
-    async def _run():
-        try:
-            await coro
-        except Exception as e:  # noqa: BLE001
-            logging.getLogger(__name__).warning("Background task failed: %s", e)
-    task = asyncio.ensure_future(_run())
-    _background.add(task)
-    task.add_done_callback(_background.discard)
+from services import invite_service
+from services.background import in_background as _in_background  # noqa: E402
 from services.tenant_service import TenantService, WORTHWISE_ORG_ROLES
 from services.token_issuance import assert_user_may_get_tokens
 from services.token_service import TokenService
@@ -60,7 +48,7 @@ from services.webhook_service import WebhookService
 router = APIRouter(tags=["organizations", "apps", "sso"])
 settings = get_settings()
 
-INVITE_EXPIRE_HOURS = 72
+INVITE_EXPIRE_HOURS = invite_service.INVITE_EXPIRE_HOURS
 
 
 # ── Inline request bodies (too small to warrant a schemas.py entry) ───────────
@@ -608,52 +596,19 @@ async def invite_member(
                 UserOrganization.org_id == org_id,
             )
         )
-        if m.scalar_one_or_none():
+        existing_membership = m.scalar_one_or_none()
+        if existing_membership and not existing_membership.is_active:
+            raise HTTPException(status_code=400, detail="This person was removed from the organization. Use Restore in Members.")
+        if existing_membership:
             raise HTTPException(status_code=400, detail="User is already a member of this organization")
 
-    # Invalidate previous pending invites
-    old = await db.execute(
-        select(OrgInvite).where(
-            OrgInvite.org_id == org_id,
-            OrgInvite.invited_email == email,
-            OrgInvite.accepted_at.is_(None),
-        )
-    )
-    for old_invite in old.scalars().all():
-        old_invite.accepted_at = datetime.utcnow()
-
     invite_type = "membership" if existing_user else "signup"
-    raw_token = secrets.token_urlsafe(32)
-    token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
-    expires_at = datetime.utcnow() + timedelta(hours=INVITE_EXPIRE_HOURS)
-
-    invite = OrgInvite(
-        org_id=org_id,
-        invited_email=email,
-        token_hash=token_hash,
-        role=data.role,
-        invite_type=invite_type,
-        invited_by_user_id=UUID(user_info["user_id"]),
-        expires_at=expires_at,
+    invite, raw_token = await invite_service.issue(
+        db, org_id=org_id, email=email, role=data.role, invite_type=invite_type,
+        invited_by=UUID(user_info["user_id"]),
     )
-    db.add(invite)
-    await db.commit()
-    await db.refresh(invite)
-
-    # Build the appropriate link
-    if invite_type == "signup":
-        invite_link = f"{settings.FRONTEND_URL}/register?invite={raw_token}"
-    else:
-        invite_link = f"{settings.FRONTEND_URL}/accept-invite?token={raw_token}"
-
-    # the mail server can take seconds: send in the background so the invite returns at once
-    _in_background(send_invite_email(
-        to_email=email,
-        org_name=org.name,
-        invite_link=invite_link,
-        role=data.role,
-        expires_hours=INVITE_EXPIRE_HOURS,
-    ))
+    # the mail server can take seconds: the email goes out in the background
+    await invite_service.email_invite(db, invite, raw_token)
 
     await AuditService.log(
         db, "org.invite_sent", org_id=org_id, user_id=UUID(user_info["user_id"]),
@@ -684,17 +639,51 @@ async def list_invites(
         select(OrgInvite).where(
             OrgInvite.org_id == org_id,
             OrgInvite.accepted_at.is_(None),
-            OrgInvite.expires_at > datetime.utcnow(),
-        )
+        ).order_by(OrgInvite.created_at.desc())
     )
+    now = datetime.utcnow()
+    # expired ones stay listed so an admin can resend them
     return [
         OrgInviteResponse(
             id=str(i.id), invited_email=i.invited_email, role=i.role,
             invite_type=i.invite_type or "membership",
-            expires_at=i.expires_at, accepted_at=i.accepted_at,
+            expires_at=i.expires_at, accepted_at=i.accepted_at, expired=i.expires_at <= now,
         )
         for i in result.scalars().all()
     ]
+
+
+@router.post("/orgs/{org_id}/invites/{invite_id}/resend", response_model=OrgInviteResponse)
+async def resend_invite(
+    org_id: UUID,
+    invite_id: UUID,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Send a pending invitation again with a fresh link; the previous link stops working."""
+    user_info = AuthService.verify_and_get_user(authorization)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    await _assert_org_admin(db, user_info["user_id"], org_id)
+    old = (await db.execute(select(OrgInvite).where(
+        OrgInvite.id == invite_id, OrgInvite.org_id == org_id, OrgInvite.accepted_at.is_(None),
+    ))).scalar_one_or_none()
+    if old is None:
+        raise HTTPException(status_code=404, detail="No pending invitation to resend")
+    invite, raw = await invite_service.issue(
+        db, org_id=org_id, email=old.invited_email, role=old.role,
+        invite_type=old.invite_type or "membership", invited_by=UUID(user_info["user_id"]),
+    )
+    await invite_service.email_invite(db, invite, raw)
+    await AuditService.log(
+        db, "org.invite_resent", org_id=org_id, user_id=UUID(user_info["user_id"]),
+        resource_type="org", resource_id=str(org_id), details={"invited_email": invite.invited_email},
+    )
+    await db.commit()
+    return OrgInviteResponse(
+        id=str(invite.id), invited_email=invite.invited_email, role=invite.role,
+        invite_type=invite.invite_type, expires_at=invite.expires_at, accepted_at=None,
+    )
 
 
 # ===========================================================================

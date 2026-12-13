@@ -4,11 +4,12 @@ import { CheckCircle2, AlertCircle, Loader2 } from 'lucide-react'
 import { authApi } from '@/api/auth'
 import { useAuth } from '@/context/AuthContext'
 import { loginFor } from '@/lib/nextPath'
+import { RequestNewLink } from '@/components/RequestNewLink'
 
 /** Where people go after joining: the app they were invited to use (set at build time). */
 const APP_URL = import.meta.env.VITE_WORTHWISE_URL as string | undefined
 
-type State = { kind: 'working' } | { kind: 'joined' } | { kind: 'failed'; message: string; used: boolean; wrongAccount: boolean }
+type State = { kind: 'working' } | { kind: 'joined' } | { kind: 'expired' } | { kind: 'failed'; message: string; used: boolean; wrongAccount: boolean }
 
 /** The page an invitation email links to: accepts the invitation for whoever is signed in. */
 export function AcceptInvitePage() {
@@ -39,6 +40,7 @@ export function AcceptInvitePage() {
       })
       .catch((err: unknown) => {
         const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+        if (detail === 'invite_expired') { setState({ kind: 'expired' }); return }
         const message = typeof detail === 'string' ? detail : 'The invitation could not be accepted.'
         setState({
           kind: 'failed', message,
@@ -68,8 +70,14 @@ export function AcceptInvitePage() {
           <p className="text-sm text-slate-600">Open the app and sign in. You will start in this organization.</p>
           <div className="flex flex-wrap justify-center gap-2 pt-1">
             {APP_URL && <a href={`${APP_URL.replace(/\/$/, '')}/?signin=1`} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium">Open WorthWise</a>}
-            <Link to="/" className="px-4 py-2 border border-slate-300 rounded-lg text-sm text-slate-700 hover:bg-slate-50">Go to authYantra</Link>
+            {!APP_URL && <Link to="/" className="px-4 py-2 border border-slate-300 rounded-lg text-sm text-slate-700 hover:bg-slate-50">Continue</Link>}
           </div>
+        </div>
+      )}
+      {state.kind === 'expired' && (
+        <div className="space-y-3">
+          <Problem message="This invitation has expired." />
+          <RequestNewLink token={token} />
         </div>
       )}
       {state.kind === 'failed' && (

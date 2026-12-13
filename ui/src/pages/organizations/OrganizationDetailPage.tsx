@@ -112,6 +112,13 @@ function MembersTab({ orgId }: { orgId: string }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['members', orgId] }),
   })
 
+  const [resentId, setResentId] = useState<string | null>(null)
+  const [resendError, setResendError] = useState<string | null>(null)
+  const resendMutation = useMutation({
+    mutationFn: (inviteId: string) => organizationsApi.resendInvite(orgId, inviteId),
+    onSuccess: (inv) => { setResendError(null); setResentId(inv.id); qc.invalidateQueries({ queryKey: ['invites', orgId] }) },
+    onError: () => setResendError('The invitation could not be resent. Try again.'),
+  })
   const removeMutation = useMutation({
     mutationFn: (userId: string) => organizationsApi.removeMember(orgId, userId),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['members', orgId] }),
@@ -251,6 +258,7 @@ function MembersTab({ orgId }: { orgId: string }) {
       {invites.length > 0 && (
         <div>
           <p className="text-sm font-medium text-slate-700 mb-3">Pending Invitations ({invites.length})</p>
+          {resendError && <p className="text-xs text-rose-600 mb-2">{resendError}</p>}
           <div className="space-y-2">
             {invites.map((inv: OrgInvite) => (
               <div key={inv.id} className="flex items-center gap-3 p-3 border border-amber-200 rounded-lg bg-amber-50">
@@ -259,10 +267,17 @@ function MembersTab({ orgId }: { orgId: string }) {
                   <p className="text-sm font-medium text-slate-800">{inv.invited_email}</p>
                   <p className="text-xs text-slate-500">
                     {inv.invite_type === 'signup' ? 'Signup invite' : 'Membership invite'} · {inv.role}
-                    {' · expires '}{new Date(inv.expires_at).toLocaleDateString()}
+                    {inv.expired ? ' · expired ' : ' · expires '}{new Date(inv.expires_at).toLocaleDateString()}
                   </p>
                 </div>
-                <Tag color="bg-amber-100 text-amber-700">{inv.invite_type}</Tag>
+                {inv.expired && <Tag color="bg-rose-100 text-rose-700">expired</Tag>}
+                <button
+                  onClick={() => resendMutation.mutate(inv.id)}
+                  disabled={resendMutation.isPending}
+                  className="text-xs px-2.5 py-1 rounded-lg border border-amber-300 text-amber-800 hover:bg-amber-100 disabled:opacity-60"
+                >
+                  {resentId === inv.id ? 'Sent' : 'Resend'}
+                </button>
               </div>
             ))}
           </div>
