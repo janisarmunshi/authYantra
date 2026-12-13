@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 
 const consoleAccess = vi.fn()
 const logout = vi.fn()
-vi.mock('@/api/auth', () => ({ authApi: { consoleAccess: () => consoleAccess() } }))
-vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ logout }) }))
+const switchOrg = vi.fn()
+const completeOrgSelection = vi.fn()
+vi.mock('@/api/auth', () => ({ authApi: { consoleAccess: () => consoleAccess(), switchOrg: (o: string) => switchOrg(o) } }))
+vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ logout, completeOrgSelection }) }))
 
 import { ConsoleGate } from '@/components/ConsoleGate'
 
@@ -30,5 +32,15 @@ describe('ConsoleGate', () => {
     consoleAccess.mockRejectedValue(new Error('network'))
     show()
     expect(await screen.findByText(/this console is for administrators/i)).toBeInTheDocument()
+  })
+
+  it('lets someone who manages another organization switch to it', async () => {
+    consoleAccess.mockResolvedValue({ allowed: false, admin_orgs: [{ id: 'o2', name: 'Own books' }] })
+    switchOrg.mockResolvedValue({ access_token: 'a', refresh_token: 'r' })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: /manage own books/i }))
+    expect(await screen.findByText('admin screens')).toBeInTheDocument()
+    expect(switchOrg).toHaveBeenCalledWith('o2')
+    expect(completeOrgSelection).toHaveBeenCalledWith('a', 'r')
   })
 })

@@ -378,23 +378,25 @@ async def console_access(
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Whether the caller may use the admin console: platform super user, or an active owner/admin
-    somewhere. Each admin screen still checks the org it acts on."""
+    """Whether the caller may use the admin console: platform super user, or an active owner/admin of
+    the organization they are signed in to. (Everyone owns the personal organization made for them,
+    so "admin anywhere" would let nearly everyone in.) Each admin screen still checks its own org."""
     from services.auth_service import AuthService  # local import: avoid cycles
     user_info = TokenService.verify_access_token(TokenService.get_token_from_header(authorization))
     if not user_info:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     user_id = user_info["sub"]
     if await AuthService.is_super_user(db, user_id):
-        return {"allowed": True}
-    admin_somewhere = (await db.execute(
-        select(UserOrganization.org_id).where(
-            UserOrganization.user_id == UUID(user_id),
-            UserOrganization.is_active == True,  # noqa: E712
-            UserOrganization.role.in_(ADMIN_ROLES),
-        ).limit(1)
-    )).first()
-    return {"allowed": admin_somewhere is not None}
+        return {"allowed": True, "admin_orgs": []}
+    org_id = user_info.get("org_id")
+    memberships = await UserService.get_user_memberships(db, UUID(user_id))
+    managed = [m for m in memberships if m.is_active and m.role in ADMIN_ROLES]
+    if org_id and any(str(m.org_id) == str(org_id) for m in managed):
+        return {"allowed": True, "admin_orgs": []}
+    # organizations they could switch to and manage instead
+    return {"allowed": False, "admin_orgs": [
+        {"id": str(m.org_id), "name": m.organization.name if m.organization else str(m.org_id)} for m in managed
+    ]}
 
 
 class SwitchOrgRequest(BaseModel):
