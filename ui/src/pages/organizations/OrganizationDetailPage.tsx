@@ -8,7 +8,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Users, AppWindow, Shield, Globe, Key, Settings,
   Plus, Loader2, AlertCircle, Trash2,
-  Mail, CheckCircle2, XCircle, ToggleLeft, ToggleRight, Check,
+  Mail, CheckCircle2, XCircle, Check,
 } from 'lucide-react'
 import { organizationsApi } from '@/api/organizations'
 import { rolesApi } from '@/api/roles'
@@ -70,6 +70,7 @@ function Tag({ children, color }: { children: React.ReactNode; color?: string })
 // ── Members Tab ───────────────────────────────────────────────────────────────
 
 function MembersTab({ orgId }: { orgId: string }) {
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
   const qc = useQueryClient()
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState('viewer')
@@ -202,26 +203,41 @@ function MembersTab({ orgId }: { orgId: string }) {
                     <td className="px-4 py-3">
                       <span className={`text-xs flex items-center gap-1 ${m.is_active ? 'text-emerald-600' : 'text-rose-500'}`}>
                         {m.is_active ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-                        {m.is_active ? 'Active' : 'Inactive'}
+                        {m.is_active ? 'Active' : 'Removed'}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-400 hidden md:table-cell">
                       {new Date(m.joined_at).toLocaleDateString()}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <div className="flex items-center justify-end gap-2">
+                      {!m.is_active ? (
                         <button
-                          onClick={() => updateMutation.mutate({ userId: m.user_id, data: { is_active: !m.is_active } })}
-                          className="text-slate-400 hover:text-indigo-600 transition-colors"
-                          title={m.is_active ? 'Deactivate' : 'Activate'}
+                          onClick={() => updateMutation.mutate({ userId: m.user_id, data: { is_active: true } })}
+                          className="text-xs px-2.5 py-1 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100"
                         >
-                          {m.is_active ? <ToggleRight className="h-4 w-4" /> : <ToggleLeft className="h-4 w-4" />}
+                          Restore
                         </button>
-                        <button onClick={() => removeMutation.mutate(m.user_id)}
-                          className="text-slate-300 hover:text-rose-500 transition-colors">
+                      ) : confirmRemove === m.user_id ? (
+                        <div className="flex items-center justify-end gap-2 text-xs">
+                          <span className="text-slate-500">They can no longer sign in here; their entries stay.</span>
+                          <button
+                            onClick={() => { removeMutation.mutate(m.user_id); setConfirmRemove(null) }}
+                            className="px-2.5 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700"
+                          >
+                            Remove
+                          </button>
+                          <button onClick={() => setConfirmRemove(null)} className="px-2.5 py-1 rounded-lg border border-slate-300 text-slate-700">Cancel</button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmRemove(m.user_id)}
+                          className="text-slate-300 hover:text-rose-500 transition-colors"
+                          title="Remove from organization"
+                          aria-label={`Remove ${m.email}`}
+                        >
                           <Trash2 className="h-4 w-4" />
                         </button>
-                      </div>
+                      )}
                     </td>
                   </tr>
                 ))}

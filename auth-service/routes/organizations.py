@@ -466,11 +466,18 @@ async def remove_member(
     if not is_super and not is_admin and str(user_id) != requester_id:
         raise HTTPException(status_code=403, detail="Admin access required")
 
-    # Resolve before removal: removing the last member also deletes the org (and its app links).
+    # Removing locks the person out and keeps the account, the membership row and their data;
+    # an admin restores them with PATCH is_active=true.
     targets = await WebhookService.resolve_app_targets(db, org_id)
-    success, error = await UserService.remove_user_from_org(db, user_id, org_id)
+    success, error = await UserService.deactivate_membership(db, user_id, org_id)
     if not success:
-        raise HTTPException(status_code=409 if error == LAST_OWNER_ERROR else 400, detail=error)
+        code = 409 if error == LAST_OWNER_ERROR else 404 if "not a member" in (error or "") else 400
+        raise HTTPException(status_code=code, detail=error)
+    await AuditService.log(
+        db, "org.member_removed", org_id=org_id, user_id=UUID(requester_id),
+        resource_type="user", resource_id=str(user_id), details={},
+    )
+    await db.commit()
     WebhookService.dispatch_app_event(
         targets, "member.removed", {"org_id": str(org_id), "user_id": str(user_id)})
     return {"message": "Member removed from organization"}

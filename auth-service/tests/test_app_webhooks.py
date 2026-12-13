@@ -143,7 +143,7 @@ async def test_account_delete_and_deactivate_fire_user_deleted(client, world, ca
 async def test_failed_change_does_not_fire(client, world, captured):
     _, owner, _, org_a, *_ = world
     r = client.delete(f"/orgs/{org_a.id}/members/{uuid4()}", headers=_hdrs(owner, org_a))
-    assert r.status_code == 400
+    assert r.status_code == 404
     assert captured == []
 
 

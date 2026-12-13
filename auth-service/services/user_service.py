@@ -230,6 +230,34 @@ class UserService:
         return other_owner is None
 
     @staticmethod
+    async def deactivate_membership(
+        db: AsyncSession, user_id: UUID, org_id: UUID
+    ) -> Tuple[bool, Optional[str]]:
+        """Lock a member out of an org without deleting anything; restore with is_active=True."""
+        membership = (await db.execute(select(UserOrganization).where(
+            UserOrganization.user_id == user_id, UserOrganization.org_id == org_id,
+        ))).scalar_one_or_none()
+        if not membership:
+            return False, "User is not a member of this organization"
+        if await UserService.is_last_active_owner(db, membership):
+            return False, LAST_OWNER_ERROR
+        membership.is_active = False
+        if membership.is_default:
+            membership.is_default = False
+            nxt = (await db.execute(select(UserOrganization).where(
+                UserOrganization.user_id == user_id,
+                UserOrganization.org_id != org_id,
+                UserOrganization.is_active == True,  # noqa: E712
+            ))).scalars().first()
+            user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+            if nxt is not None:
+                nxt.is_default = True
+            if user is not None:
+                user.organization_id = nxt.org_id if nxt is not None else None
+        await db.commit()
+        return True, None
+
+    @staticmethod
     async def remove_user_from_org(
         db: AsyncSession, user_id: UUID, org_id: UUID, delete_user: bool = False
     ) -> Tuple[bool, Optional[str]]:
