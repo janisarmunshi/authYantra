@@ -91,7 +91,7 @@ export function LoginPage() {
     }
   }
 
-  const onLogin = async (data: LoginForm) => {
+  const onLogin = async (data: LoginForm, afterRegister: boolean = false) => {
     setError(null)
     try {
       const resp = await authApi.login(data)
@@ -112,7 +112,18 @@ export function LoginPage() {
       login(resp.access_token, resp.refresh_token)
       finish()
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { detail?: unknown } } }
+      const e = err as { response?: { status?: number; data?: { detail?: unknown } } }
+      if (afterRegister) {
+        // the account exists; signing in can be done by hand
+        setTab('login')
+        loginForm.setValue('email', data.email)
+        setSuccess('Your account is ready and you have joined the organization. Sign in to continue.')
+        return
+      }
+      if (e?.response?.status === 429) {
+        setError('Too many sign-in attempts from this network. Wait a minute and try again.')
+        return
+      }
       const detail = e?.response?.data?.detail
       setError(
         typeof detail === 'string' ? detail :
@@ -174,7 +185,7 @@ export function LoginPage() {
       await authApi.register(registrationPayload(data, inviteToken))
       if (inviteToken && WORTHWISE_URL) {
         // sign them in with what they just typed, so they do not have to do it again
-        await onLogin({ email: data.email.trim(), password: data.password })
+        await onLogin({ email: data.email.trim(), password: data.password }, true)
         return
       }
       setSuccess(inviteToken
@@ -277,7 +288,7 @@ export function LoginPage() {
               )}
 
               {tab === 'login' ? (
-                <form onSubmit={loginForm.handleSubmit(onLogin)} className="space-y-4">
+                <form onSubmit={loginForm.handleSubmit((d) => onLogin(d))} className="space-y-4">
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1.5">Email address</label>
                     <input
