@@ -357,3 +357,15 @@ async def test_inactive_linked_org_is_skipped(client, test_db, app_manual, new_u
     row = await _code_row(test_db, _authorize(
         client, app_manual, TokenService.create_access_token(new_user.id, dead.id, [])))
     assert row.org_id == live.id
+
+
+async def test_authorize_passes_the_signup_hint_to_the_sign_in_page(client, test_db):
+    _, app = await _platform_app(test_db)
+    r = client.get("/oauth/authorize", params={
+        "client_id": app.client_id, "redirect_uri": REDIRECT, "response_type": "code", "screen_hint": "signup",
+    }, follow_redirects=False)
+    assert r.status_code == 302 and "screen_hint=signup" in r.headers["location"]
+    r = client.get("/oauth/authorize", params={
+        "client_id": app.client_id, "redirect_uri": REDIRECT, "response_type": "code", "screen_hint": "<script>",
+    }, follow_redirects=False)
+    assert "screen_hint" not in r.headers["location"]

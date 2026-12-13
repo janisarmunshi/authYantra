@@ -18,6 +18,7 @@ import { useAuth } from '@/context/AuthContext'
 import {
   loginSchema, registerSchema, type LoginForm, type RegisterForm,
 } from '@/lib/authSchemas'
+import { registrationPayload } from '@/lib/registration'
 import { startGoogleLogin, googleErrorMessage, PENDING_CONSENT_KEY } from '@/lib/googleLogin'
 
 function apiErrorMessage(err: unknown, fallback: string): string {
@@ -44,7 +45,8 @@ export function OAuthConsentPage() {
   const [errorMsg, setErrorMsg] = useState('')
   const appName = clientId
 
-  const [tab, setTab] = useState<'login' | 'register'>('login')
+  // an app's "Create account" button asks for the Register tab first
+  const [tab, setTab] = useState<'login' | 'register'>(params.get('screen_hint') === 'signup' ? 'register' : 'login')
   const [mfaToken, setMfaToken] = useState<string | null>(null)
   const [mfaCode, setMfaCode] = useState('')
   const [mfaLoading, setMfaLoading] = useState(false)
@@ -174,7 +176,7 @@ export function OAuthConsentPage() {
   const onRegister = async (data: RegisterForm) => {
     setErrorMsg('')
     try {
-      await authApi.register(data)
+      await authApi.register(registrationPayload(data))
     } catch (err: unknown) {
       setErrorMsg(apiErrorMessage(err, 'Registration failed.'))
       return

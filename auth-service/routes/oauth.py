@@ -156,11 +156,12 @@ async def authorize(
     code_challenge: Optional[str] = None,
     code_challenge_method: Optional[str] = "S256",
     nonce: Optional[str] = None,
+    screen_hint: Optional[str] = None,
     authorization: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db_session),
 ):
     """
-    OAuth 2.0 Authorization Code endpoint.
+    OAuth 2.0 Authorization Code endpoint. ``screen_hint=signup`` opens the sign-in page on "Register".
 
     Two modes:
     1. Browser redirect (no Authorization header): validates the client then
@@ -192,6 +193,7 @@ async def authorize(
                 "code_challenge": code_challenge or "",
                 "code_challenge_method": code_challenge_method or "S256",
                 "nonce": nonce or "",
+                "screen_hint": "signup" if screen_hint == "signup" else "",
             }.items() if v
         })
         return RedirectResponse(
