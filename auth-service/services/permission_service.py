@@ -154,6 +154,21 @@ class PermissionService:
     """Resolve per-app claims (org role, catalog permissions, product admin) for a user."""
 
     @staticmethod
+    async def role_permissions(db: AsyncSession, app_id: UUID, org_id: Optional[UUID], role: str) -> list[str]:
+        """The org's own row for the role if it has one, else the built-in row; [] for an unknown role."""
+        rows = (await db.execute(
+            select(AppRolePermission.org_id, AppRolePermission.permissions).where(
+                AppRolePermission.app_id == app_id,
+                AppRolePermission.role == role,
+                (AppRolePermission.org_id == org_id) | AppRolePermission.org_id.is_(None),
+            )
+        )).all()
+        chosen = next((p for o, p in rows if o is not None), None)
+        if chosen is None:
+            chosen = next((p for o, p in rows if o is None), None)
+        return list(chosen or [])
+
+    @staticmethod
     async def resolve(
         db: AsyncSession,
         *,
@@ -181,12 +196,6 @@ class PermissionService:
 
         permissions: list[str] = []
         if org_role is not None:
-            perms = (await db.execute(
-                select(AppRolePermission.permissions).where(
-                    AppRolePermission.app_id == app_id,
-                    AppRolePermission.role == org_role,
-                )
-            )).scalar_one_or_none()
-            permissions = list(perms or [])
+            permissions = await PermissionService.role_permissions(db, app_id, org_id, org_role)
 
         return org_role, permissions, product_admin

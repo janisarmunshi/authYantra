@@ -24,22 +24,29 @@ from models import AppRolePermission, RegisteredApp
 _MANAGER_PERMISSIONS = [
     "project.manage", "transaction.create", "transaction.view_shadow", "instrument.manage",
     "vault.read", "vault.manage", "budget.manage", "report.view", "member.manage",
+    "account.manage", "transaction.journal",
 ]
 
 DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
     "owner": list(_MANAGER_PERMISSIONS),
     "admin": list(_MANAGER_PERMISSIONS),
-    "editor": ["transaction.create", "instrument.manage", "report.view"],
+    # enters entries and creates accounts
+    "editor": ["transaction.create", "account.manage", "instrument.manage", "report.view"],
+    # enters entries with the accounts that exist
+    "member": ["transaction.create", "report.view"],
     "viewer": ["report.view"],
+    # journal entries without cash lines; full amounts only once an admin switches them on in WorthWise
+    "auditor": ["transaction.journal", "report.view", "transaction.view_shadow"],
 }
 
 
 async def seed_catalog(db: AsyncSession, app_id: UUID) -> None:
-    """Upsert DEFAULT_ROLE_PERMISSIONS for the given app."""
+    """Upsert DEFAULT_ROLE_PERMISSIONS as the app's built-in catalog (org_id NULL); org rows are left alone."""
     for role, perms in DEFAULT_ROLE_PERMISSIONS.items():
         row = (await db.execute(
             select(AppRolePermission).where(
-                AppRolePermission.app_id == app_id, AppRolePermission.role == role
+                AppRolePermission.app_id == app_id, AppRolePermission.role == role,
+                AppRolePermission.org_id.is_(None),
             )
         )).scalar_one_or_none()
         if row:

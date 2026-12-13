@@ -69,7 +69,7 @@ async def test_resolve_returns_role_and_catalog_permissions(test_db):
     u = await _user(test_db, org, "ed@example.com", "editor")
     role, perms, pa = await PermissionService.resolve(test_db, app_id=app.id, user_id=u.id, org_id=org.id)
     assert role == "editor" and pa is False
-    assert perms == ["transaction.create", "instrument.manage", "report.view"]
+    assert perms == ["transaction.create", "account.manage", "instrument.manage", "report.view"]
     assert perms == DEFAULT_ROLE_PERMISSIONS["editor"]
 
 
@@ -236,3 +236,76 @@ async def test_refresh_reflects_catalog_change(client, test_db):
         "client_id": app.client_id,
     })
     assert jwt.get_unverified_claims(r2.json()["access_token"])["permissions"] == ["only.this"]
+
+
+# ── org-scoped roles (custom roles and edits stay in the org that made them) ──
+
+async def _tenant(db, app, name):
+    org = Organization(id=uuid4(), name=name)
+    db.add(org)
+    await db.commit()
+    db.add(AppTenant(app_id=app.id, org_id=org.id))
+    await db.commit()
+    return org
+
+
+def test_builtin_catalog_has_member_and_auditor():
+    assert DEFAULT_ROLE_PERMISSIONS["member"] == ["transaction.create", "report.view"]
+    assert DEFAULT_ROLE_PERMISSIONS["auditor"] == ["transaction.journal", "report.view", "transaction.view_shadow"]
+    for r in ("owner", "admin"):
+        assert {"account.manage", "transaction.journal"} <= set(DEFAULT_ROLE_PERMISSIONS[r])
+
+
+async def test_tenant_edit_stays_in_its_org(client, test_db):
+    _, app = await _world(test_db)
+    a = await _tenant(test_db, app, "A")
+    b = await _tenant(test_db, app, "B")
+    admin_a = await _user(test_db, a, "aa@example.com", "admin")
+    ed_b = await _user(test_db, b, "eb@example.com", "editor")
+    ed_a = await _user(test_db, a, "ea@example.com", "editor")
+    r = client.put(f"/orgs/{a.id}/apps/{app.id}/role-permissions/editor",
+                   json={"permissions": ["report.view"]}, headers=_hdr(admin_a, a))
+    assert r.status_code == 200, r.text
+    _, perms_a, _ = await PermissionService.resolve(test_db, app_id=app.id, user_id=ed_a.id, org_id=a.id)
+    _, perms_b, _ = await PermissionService.resolve(test_db, app_id=app.id, user_id=ed_b.id, org_id=b.id)
+    assert perms_a == ["report.view"]
+    assert perms_b == DEFAULT_ROLE_PERMISSIONS["editor"]
+    builtin = (await test_db.execute(select(AppRolePermission).where(
+        AppRolePermission.app_id == app.id, AppRolePermission.role == "editor",
+        AppRolePermission.org_id.is_(None)))).scalar_one()
+    assert builtin.permissions == DEFAULT_ROLE_PERMISSIONS["editor"]
+
+
+async def test_tenant_custom_role_reaches_token_and_delete_restores(client, test_db):
+    _, app = await _world(test_db)
+    a = await _tenant(test_db, app, "A")
+    admin_a = await _user(test_db, a, "aa2@example.com", "admin")
+    acc = await _user(test_db, a, "acc@example.com", "accountant")
+    h = _hdr(admin_a, a)
+    base = f"/orgs/{a.id}/apps/{app.id}/role-permissions"
+    assert client.put(f"{base}/accountant", json={"permissions": ["transaction.journal"]}, headers=h).status_code == 200
+    _, perms, _ = await PermissionService.resolve(test_db, app_id=app.id, user_id=acc.id, org_id=a.id)
+    assert perms == ["transaction.journal"]
+    catalog = {r["role"]: r for r in client.get(f"/orgs/{a.id}/apps/{app.id}/role-catalog", headers=h).json()}
+    assert catalog["accountant"]["builtin"] is False and catalog["editor"]["builtin"] is True
+    assert catalog["editor"]["customized"] is False
+    # editing a built-in in a tenant, then deleting the edit, restores the default
+    client.put(f"{base}/viewer", json={"permissions": []}, headers=h)
+    assert client.get(f"/orgs/{a.id}/apps/{app.id}/role-catalog", headers=h).json() and \
+        {r["role"]: r for r in client.get(f"/orgs/{a.id}/apps/{app.id}/role-catalog", headers=h).json()}["viewer"]["customized"] is True
+    assert client.delete(f"{base}/viewer", headers=h).status_code == 200
+    assert client.get(base, headers=h).json()["viewer"] == DEFAULT_ROLE_PERMISSIONS["viewer"]
+    # a tenant cannot delete the built-in itself
+    assert client.delete(f"{base}/viewer", headers=h).status_code == 404
+    assert client.get(base, headers=h).json()["viewer"] == DEFAULT_ROLE_PERMISSIONS["viewer"]
+
+
+async def test_non_tenant_org_cannot_touch_catalog(client, test_db):
+    _, app = await _world(test_db)
+    stranger = Organization(id=uuid4(), name="Stranger")
+    test_db.add(stranger)
+    await test_db.commit()
+    admin = await _user(test_db, stranger, "st@example.com", "admin")
+    r = client.put(f"/orgs/{stranger.id}/apps/{app.id}/role-permissions/editor",
+                   json={"permissions": ["x"]}, headers=_hdr(admin, stranger))
+    assert r.status_code == 404

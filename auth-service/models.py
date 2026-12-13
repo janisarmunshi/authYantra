@@ -245,11 +245,13 @@ class AppRolePermission(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     app_id = Column(UUID(as_uuid=True), ForeignKey("registered_apps.id", ondelete="CASCADE"), nullable=False)
+    # NULL: the built-in catalog shared by every tenant. Set: that org's own role or its edit of a built-in.
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=True)
     role = Column(String(50), nullable=False)
     permissions = Column(JSON, default=list, nullable=False)
 
     __table_args__ = (
-        UniqueConstraint("app_id", "role", name="uq_app_role_permissions_app_role"),
+        UniqueConstraint("app_id", "org_id", "role", name="uq_app_role_permissions_app_org_role"),
     )
 
 
