@@ -11,7 +11,10 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import re
+
 from database import get_db_session
+from schemas import ROLE_PATTERN
 from models import AppRolePermission, AppTenant, RegisteredApp
 from routes.organizations import _assert_org_admin, _require_admin
 from services.auth_service import AuthService
@@ -80,14 +83,7 @@ async def list_role_permissions(
     return out
 
 
-@router.get("/orgs/{org_id}/apps/{app_id}/role-catalog")
-async def role_catalog(
-    org_id: UUID, app_id: UUID,
-    authorization: str = Header(...),
-    db: AsyncSession = Depends(get_db_session),
-):
-    """Every role this org can assign: built-in ones (maybe edited here) and its own."""
-    scope = await _guard(db, authorization, org_id, app_id)
+async def _catalog(db: AsyncSession, app_id: UUID, scope: Optional[UUID]) -> list[dict]:
     builtin, own = await _rows(db, app_id, scope)
     mine = {r.role: r for r in own}
     out = []
@@ -102,6 +98,39 @@ async def role_catalog(
     return out
 
 
+@router.get("/orgs/{org_id}/apps/{app_id}/role-catalog")
+async def role_catalog(
+    org_id: UUID, app_id: UUID,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Every role this org can assign in one app: built-in ones (maybe edited here) and its own."""
+    scope = await _guard(db, authorization, org_id, app_id)
+    return await _catalog(db, app_id, scope)
+
+
+@router.get("/orgs/{org_id}/role-catalogs")
+async def role_catalogs(
+    org_id: UUID,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """The role catalog of every app this org uses (as a tenant, or owns), for role pickers and the Roles tab."""
+    user_id = _require_admin(AuthService.verify_and_get_user(authorization))
+    await _assert_org_admin(db, user_id, org_id)
+    tenant_app_ids = (await db.execute(select(AppTenant.app_id).where(AppTenant.org_id == org_id))).scalars().all()
+    apps = (await db.execute(select(RegisteredApp).where(
+        RegisteredApp.id.in_(tenant_app_ids) | (RegisteredApp.organization_id == org_id)
+    ).order_by(RegisteredApp.app_name))).scalars().all()
+    out = []
+    for app in apps:
+        scope = None if app.organization_id == org_id else org_id
+        roles = await _catalog(db, app.id, scope)
+        if roles:
+            out.append({"app_id": str(app.id), "app_name": app.app_name, "roles": roles})
+    return out
+
+
 @router.put("/orgs/{org_id}/apps/{app_id}/role-permissions/{role}")
 async def put_role_permissions(
     org_id: UUID, app_id: UUID, role: str, body: RolePermissionsBody,
@@ -109,8 +138,8 @@ async def put_role_permissions(
     db: AsyncSession = Depends(get_db_session),
 ):
     scope = await _guard(db, authorization, org_id, app_id)
-    if not role or len(role) > 50:
-        raise HTTPException(status_code=422, detail="role must be 1-50 characters")
+    if not re.fullmatch(ROLE_PATTERN, role or ""):
+        raise HTTPException(status_code=422, detail="role names use lowercase letters, digits, - and _ (1-50 characters)")
     row = (await db.execute(select(AppRolePermission).where(*_row_filter(app_id, scope, role)))).scalar_one_or_none()
     if row:
         row.permissions = body.permissions

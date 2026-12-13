@@ -22,7 +22,7 @@ from services.audit_service import AuditService
 
 logger = logging.getLogger(__name__)
 
-WORTHWISE_ORG_ROLES = {"owner", "admin", "editor", "viewer"}
+WORTHWISE_ORG_ROLES = {"owner", "admin", "editor", "member", "viewer", "auditor"}
 
 
 class TenantService:
@@ -156,6 +156,23 @@ class TenantService:
                 raise HTTPException(status_code=403, detail="no organization for this application")
             logger.info("tenant org for user %s already provisioned concurrently", user.id)
             return existing
+
+    @staticmethod
+    async def assignable_roles(db: AsyncSession, org_id: UUID) -> Optional[set]:
+        """Roles an org may hand out: None when it is no app's tenant (any role goes), else the built-in
+        roles of the catalogs it uses plus its own custom roles."""
+        app_ids = (await db.execute(
+            select(AppTenant.app_id).where(AppTenant.org_id == org_id)
+        )).scalars().all()
+        if not app_ids:
+            return None
+        roles = set((await db.execute(
+            select(AppRolePermission.role).where(
+                AppRolePermission.app_id.in_(app_ids),
+                AppRolePermission.org_id.is_(None) | (AppRolePermission.org_id == org_id),
+            )
+        )).scalars().all())
+        return roles or None
 
     @staticmethod
     async def is_tenant_org(db: AsyncSession, org_id: UUID) -> Optional[RegisteredApp]:

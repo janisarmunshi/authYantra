@@ -39,7 +39,7 @@ from services.crypto_service import encrypt_json, decrypt_json, encrypt, decrypt
 
 from services import invite_service
 from services.background import in_background as _in_background  # noqa: E402
-from services.tenant_service import TenantService, WORTHWISE_ORG_ROLES
+from services.tenant_service import TenantService
 from services.token_issuance import assert_user_may_get_tokens
 from services.token_service import TokenService
 from services.user_service import LAST_OWNER_ERROR, UserService
@@ -117,11 +117,12 @@ async def _assert_org_admin(db, user_id: str, org_id: UUID):
 
 
 async def _assert_tenant_role(db, org_id: UUID, role: Optional[str]) -> None:
-    """Orgs that are tenants of an app with a role catalog only accept its org roles."""
-    if role is None or role in WORTHWISE_ORG_ROLES:
+    """Orgs that are tenants of an app with a role catalog only accept roles from it (built-in or their own)."""
+    if role is None:
         return
-    if await TenantService.is_tenant_org(db, org_id):
-        raise HTTPException(status_code=400, detail="role must be one of owner, admin, editor, viewer")
+    allowed = await TenantService.assignable_roles(db, org_id)
+    if allowed is not None and role not in allowed:
+        raise HTTPException(status_code=400, detail="role must be one of " + ", ".join(sorted(allowed)))
 
 
 # ===========================================================================

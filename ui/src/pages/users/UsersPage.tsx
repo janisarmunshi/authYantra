@@ -6,49 +6,56 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import {
   Plus, Users, Loader2, AlertCircle, Shield, Trash2, UserCheck,
 } from 'lucide-react'
-import { authApi } from '@/api/auth'
 import { rolesApi } from '@/api/roles'
 import { usersApi } from '@/api/users'
 import { organizationsApi } from '@/api/organizations'
 import { useAuth } from '@/context/AuthContext'
 import { PageHeader } from '@/components/ui/PageHeader'
+import { ROLE_HINTS, roleLabel } from '@/constants/orgRoles'
+import { roleGroupsFrom } from '@/lib/roleCatalog'
 import type { User, Role } from '@/types'
 
-const registerSchema = z.object({
+const inviteSchema = z.object({
   email: z.string().email('Enter a valid email'),
-  password: z.string().min(8, 'Password must be at least 8 characters'),
-  username: z.string().optional(),
+  role: z.string().min(1),
 })
-type RegisterForm = z.infer<typeof registerSchema>
+type InviteForm = z.infer<typeof inviteSchema>
 
+/** Adds a person by invitation: they choose their own password from the link in the email. */
 function CreateUserModal({ orgId, onClose }: { orgId: string; onClose: () => void }) {
   const queryClient = useQueryClient()
   const [error, setError] = useState<string | null>(null)
-
-  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<RegisterForm>({
-    resolver: zodResolver(registerSchema),
+  const [sentTo, setSentTo] = useState<string | null>(null)
+  const { data: catalogs = [] } = useQuery({
+    queryKey: ['role-catalogs', orgId],
+    queryFn: () => organizationsApi.roleCatalogs(orgId),
   })
 
-  const onSubmit = async (data: RegisterForm) => {
+  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<InviteForm>({
+    resolver: zodResolver(inviteSchema),
+    defaultValues: { role: 'viewer' },
+  })
+
+  const onSubmit = async (data: InviteForm) => {
     setError(null)
     try {
-      await authApi.register(data)
-      await organizationsApi.addMember(orgId, data.email, 'member')
-      queryClient.invalidateQueries({ queryKey: ['users', orgId] })
-      onClose()
+      const inv = await organizationsApi.invite(orgId, data.email, data.role)
+      queryClient.invalidateQueries({ queryKey: ['invites', orgId] })
+      setSentTo(inv.invited_email)
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: unknown } } }
       const d = e?.response?.data?.detail
       if (typeof d === 'string') setError(d)
       else if (Array.isArray(d)) setError(d.map((x: { msg?: string }) => x.msg ?? '').join(', '))
-      else setError('Failed to create user')
+      else setError('The invitation could not be sent')
     }
   }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
-        <h3 className="text-base font-semibold text-slate-900 mb-5">Create User</h3>
+        <h3 className="text-base font-semibold text-slate-900 mb-1">Invite a person</h3>
+        <p className="text-sm text-slate-500 mb-5">They get an email and choose their own password from the link.</p>
 
         {error && (
           <div className="flex items-start gap-2 p-3 mb-4 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm">
@@ -56,45 +63,42 @@ function CreateUserModal({ orgId, onClose }: { orgId: string; onClose: () => voi
             {error}
           </div>
         )}
-
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-          {[
-            { name: 'email' as const, label: 'Email', type: 'email', placeholder: 'user@example.com' },
-            { name: 'username' as const, label: 'Username (optional)', type: 'text', placeholder: 'johndoe' },
-            { name: 'password' as const, label: 'Password', type: 'password', placeholder: '••••••••' },
-          ].map(({ name, label, type, placeholder }) => (
-            <div key={name}>
-              <label className="block text-sm font-medium text-slate-700 mb-1.5">{label}</label>
-              <input
-                {...register(name)}
-                type={type}
-                placeholder={placeholder}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-              {errors[name] && (
-                <p className="text-rose-500 text-xs mt-1">{errors[name]?.message}</p>
-              )}
-            </div>
-          ))}
-
-          <div className="flex gap-3 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 py-2 px-4 border border-slate-300 text-slate-700 rounded-lg text-sm font-medium hover:bg-slate-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="flex-1 flex items-center justify-center gap-2 py-2 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium disabled:opacity-60"
-            >
-              {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              Create User
-            </button>
+        {sentTo ? (
+          <div className="space-y-4">
+            <p className="text-sm text-emerald-700">Invitation sent to {sentTo}.</p>
+            <button onClick={onClose} className="w-full py-2 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium">Done</button>
           </div>
-        </form>
+        ) : (
+          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">Email</label>
+              <input {...register('email')} type="email" placeholder="user@example.com"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              {errors.email && <p className="text-rose-500 text-xs mt-1">{errors.email.message}</p>}
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">Role</label>
+              <select {...register('role')} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
+                {roleGroupsFrom(catalogs, { includeOwner: false }).map((g) => (
+                  <optgroup key={g.label} label={g.label}>
+                    {g.roles.map((r) => <option key={r} value={r}>{roleLabel(r)}{ROLE_HINTS[r] ? ` (${ROLE_HINTS[r]})` : ''}</option>)}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
+            <div className="flex gap-3 pt-1">
+              <button type="button" onClick={onClose}
+                className="flex-1 py-2 px-4 border border-slate-300 text-slate-700 rounded-lg text-sm font-medium hover:bg-slate-50">
+                Cancel
+              </button>
+              <button type="submit" disabled={isSubmitting}
+                className="flex-1 flex items-center justify-center gap-2 py-2 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium disabled:opacity-60">
+                {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                Send invitation
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     </div>
   )
@@ -385,7 +389,7 @@ export function UsersPage() {
             className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors"
           >
             <Plus className="h-4 w-4" />
-            New User
+            Invite a person
           </button>
         }
       />

@@ -1,3 +1,4 @@
+import type { AppCatalog } from '@/lib/roleCatalog'
 import { apiClient } from './client'
 import type {
   Organization, CreateOrganizationRequest, UpdateOrganizationRequest,
@@ -45,6 +46,12 @@ export const organizationsApi = {
 
   resendInvite: (orgId: string, inviteId: string) =>
     apiClient.post<OrgInvite>(`/orgs/${orgId}/invites/${inviteId}/resend`).then((r) => r.data),
+  roleCatalogs: (orgId: string) =>
+    apiClient.get<AppCatalog[]>(`/orgs/${orgId}/role-catalogs`).then((r) => r.data),
+  putRolePermissions: (orgId: string, appId: string, role: string, permissions: string[]) =>
+    apiClient.put(`/orgs/${orgId}/apps/${appId}/role-permissions/${encodeURIComponent(role)}`, { permissions }).then((r) => r.data),
+  deleteRolePermissions: (orgId: string, appId: string, role: string) =>
+    apiClient.delete(`/orgs/${orgId}/apps/${appId}/role-permissions/${encodeURIComponent(role)}`).then((r) => r.data),
   listInvites: (orgId: string) =>
     apiClient.get<OrgInvite[]>(`/orgs/${orgId}/invites`).then((r) => r.data),
 

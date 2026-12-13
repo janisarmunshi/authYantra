@@ -1,19 +1,19 @@
 /**
- * Roles a member can hold in an organization.
+ * Roles a member can hold in an organization, used when the org's own role catalog is not known.
  *
- * WorthWise organizations accept only owner, admin, editor and viewer (the server answers 400
- * "role must be one of owner, admin, editor, viewer" to anything else); the other roles are for
- * organizations that are not WorthWise tenants. Both groups are offered, WorthWise's first, and the
- * server has the last word.
+ * WorthWise organizations accept their catalog's roles: these built-in ones plus roles they create
+ * (the server answers 400 to anything else and has the last word).
  */
-export const WORTHWISE_ROLES = ['owner', 'admin', 'editor', 'viewer'] as const
-export const OTHER_ROLES = ['developer', 'auditor', 'billing', 'member'] as const
+export const WORTHWISE_ROLES = ['owner', 'admin', 'editor', 'member', 'viewer', 'auditor'] as const
+export const OTHER_ROLES = ['developer', 'billing'] as const
 
 export const ROLE_HINTS: Record<string, string> = {
   owner: 'everything, including the organization itself',
   admin: 'everything except deleting the organization',
-  editor: 'enter transactions and see reports',
+  editor: 'enter transactions, create accounts, see reports',
+  member: 'enter transactions with existing accounts',
   viewer: 'see reports only',
+  auditor: 'journal entries without cash lines; full amounts only when switched on',
 }
 
 export const roleLabel = (role: string): string => role.charAt(0).toUpperCase() + role.slice(1)

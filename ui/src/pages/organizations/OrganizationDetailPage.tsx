@@ -16,7 +16,9 @@ import { endpointsApi } from '@/api/endpoints'
 import { authApi } from '@/api/auth'
 import { useAuth } from '@/context/AuthContext'
 import { isAllowedReturnTo } from '@/lib/returnTo'
-import { ROLE_HINTS, roleGroups, roleLabel } from '@/constants/orgRoles'
+import { ROLE_HINTS, roleLabel } from '@/constants/orgRoles'
+import { roleGroupsFrom } from '@/lib/roleCatalog'
+import { AppRolesTab } from '@/components/AppRolesTab'
 import type {
   OrgMember, RegisteredApp, Role, RegisteredEndpoint,
   ApplicationSSOProvider, OrgInvite,
@@ -24,10 +26,11 @@ import type {
 
 // ── Tab definitions ───────────────────────────────────────────────────────────
 
-type TabId = 'members' | 'apps' | 'roles' | 'endpoints' | 'sso' | 'settings'
+type TabId = 'members' | 'approles' | 'apps' | 'roles' | 'endpoints' | 'sso' | 'settings'
 
 const TABS: { id: TabId; label: string; icon: React.ElementType }[] = [
   { id: 'members', label: 'Members', icon: Users },
+  { id: 'approles', label: 'App roles', icon: Shield },
   { id: 'apps', label: 'Applications', icon: AppWindow },
   { id: 'roles', label: 'Roles', icon: Shield },
   { id: 'endpoints', label: 'Endpoints', icon: Globe },
@@ -80,6 +83,11 @@ function MembersTab({ orgId }: { orgId: string }) {
   const { data: members = [], isLoading } = useQuery({
     queryKey: ['members', orgId],
     queryFn: () => organizationsApi.listMembers(orgId),
+  })
+
+  const { data: catalogs = [] } = useQuery({
+    queryKey: ['role-catalogs', orgId],
+    queryFn: () => organizationsApi.roleCatalogs(orgId),
   })
 
   const { data: invites = [] } = useQuery({
@@ -149,7 +157,7 @@ function MembersTab({ orgId }: { orgId: string }) {
           />
           <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}
             className="px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-            {roleGroups({ includeOwner: false }).map((g) => (
+            {roleGroupsFrom(catalogs, { includeOwner: false }).map((g) => (
               <optgroup key={g.label} label={g.label}>
                 {g.roles.map((r) => (
                   <option key={r} value={r}>{roleLabel(r)}{ROLE_HINTS[r] ? ` (${ROLE_HINTS[r]})` : ''}</option>
@@ -198,7 +206,7 @@ function MembersTab({ orgId }: { orgId: string }) {
                         onChange={(e) => updateMutation.mutate({ userId: m.user_id, data: { role: e.target.value } })}
                         className={`text-xs px-2 py-0.5 rounded font-medium border-0 cursor-pointer ${ROLE_COLORS[m.role] ?? 'bg-slate-100 text-slate-600'}`}
                       >
-                        {roleGroups({ includeOwner: true }).map((g) => (
+                        {roleGroupsFrom(catalogs, { includeOwner: true }).map((g) => (
                           <optgroup key={g.label} label={g.label}>
                             {g.roles.map((r) => (
                               <option key={r} value={r}>{r}</option>
@@ -815,6 +823,7 @@ export function OrganizationDetailPage() {
       </div>
 
       {activeTab === 'members' && <MembersTab orgId={orgId} />}
+      {activeTab === 'approles' && <AppRolesTab orgId={orgId} />}
       {activeTab === 'apps' && <AppsTab orgId={orgId} />}
       {activeTab === 'roles' && <RolesTab orgId={orgId} />}
       {activeTab === 'endpoints' && <EndpointsTab orgId={orgId} />}

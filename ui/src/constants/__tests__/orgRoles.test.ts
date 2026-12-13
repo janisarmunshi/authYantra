@@ -9,11 +9,11 @@ describe('org roles', () => {
   it('puts the WorthWise roles first, and holds back owner from an invite', () => {
     const invite = roleGroups({ includeOwner: false })
     expect(invite[0].label).toBe('WorthWise roles')
-    expect(invite[0].roles).toEqual(['admin', 'editor', 'viewer'])
-    expect(roleGroups({ includeOwner: true })[0].roles).toEqual(['owner', 'admin', 'editor', 'viewer'])
+    expect(invite[0].roles).toEqual(['admin', 'editor', 'member', 'viewer', 'auditor'])
+    expect(roleGroups({ includeOwner: true })[0].roles).toEqual(['owner', 'admin', 'editor', 'member', 'viewer', 'auditor'])
   })
   it('keeps the other roles for organizations that are not WorthWise tenants', () => {
-    expect(roleGroups({ includeOwner: false })[1].roles).toEqual(['developer', 'auditor', 'billing', 'member'])
+    expect(roleGroups({ includeOwner: false })[1].roles).toEqual(['developer', 'billing'])
   })
   it('describes every WorthWise role and capitalises names', () => {
     for (const r of WORTHWISE_ROLES) expect(ROLE_HINTS[r]).toBeTruthy()

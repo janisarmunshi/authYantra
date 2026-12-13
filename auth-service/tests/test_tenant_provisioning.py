@@ -190,7 +190,7 @@ async def test_is_tenant_org_requires_link_and_catalog(test_db, app_auto, new_us
     test_db.add(AppTenant(app_id=bare_app.id, org_id=other.id))
     await test_db.commit()
     assert await TenantService.is_tenant_org(test_db, other.id) is None
-    assert WORTHWISE_ORG_ROLES == {"owner", "admin", "editor", "viewer"}
+    assert WORTHWISE_ORG_ROLES == {"owner", "admin", "editor", "member", "viewer", "auditor"}
 
 
 # ── /oauth/authorize ─────────────────────────────────────────────────────────
@@ -269,7 +269,7 @@ async def tenant_world(test_db, app_auto):
     return org_id, member, invitee, headers
 
 
-ROLE_ERR = "role must be one of owner, admin, editor, viewer"
+ROLE_ERR = "role must be one of admin, auditor, editor, member, owner, viewer"
 
 
 async def test_members_post_rejects_non_worthwise_role(client, tenant_world):
@@ -280,10 +280,10 @@ async def test_members_post_rejects_non_worthwise_role(client, tenant_world):
     assert r.status_code == 200, r.text
 
 
-async def test_members_post_default_role_rejected_on_tenant_org(client, tenant_world):
+async def test_members_post_default_role_is_a_worthwise_role(client, tenant_world):
     org_id, _, invitee, h = tenant_world
     r = client.post(f"/orgs/{org_id}/members", json={"email": invitee.email}, headers=h)  # default "member"
-    assert r.status_code == 400 and r.json()["detail"] == ROLE_ERR
+    assert r.status_code == 200, r.text
 
 
 async def test_members_patch_rejects_non_worthwise_role(client, tenant_world):
@@ -297,7 +297,7 @@ async def test_members_patch_rejects_non_worthwise_role(client, tenant_world):
 
 async def test_invite_rejects_non_worthwise_role(client, tenant_world):
     org_id, _, _, h = tenant_world
-    r = client.post(f"/orgs/{org_id}/invite", json={"email": "x@example.com", "role": "auditor"}, headers=h)
+    r = client.post(f"/orgs/{org_id}/invite", json={"email": "x@example.com", "role": "billing"}, headers=h)
     assert r.status_code == 400 and r.json()["detail"] == ROLE_ERR
     r = client.post(f"/orgs/{org_id}/invite", json={"email": "x@example.com", "role": "viewer"}, headers=h)
     assert r.status_code == 200, r.text
