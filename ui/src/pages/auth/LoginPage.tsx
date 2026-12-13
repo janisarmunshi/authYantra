@@ -50,6 +50,8 @@ function OrgSelector({
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 
+const WORTHWISE_URL = import.meta.env.VITE_WORTHWISE_URL as string | undefined
+
 export function LoginPage() {
   const { login, completeOrgSelection, setPendingOrgs } = useAuth()
   const navigate = useNavigate()
@@ -58,6 +60,8 @@ export function LoginPage() {
   const inviteToken = searchParams.get('invite') ?? undefined
   // after signing in, go back to the page that was asked for (an invitation link, for example)
   const next = safeNextPath(searchParams.get('next')) ?? '/'
+  // a person who just joined from an invitation goes straight on to the app they were invited to
+  const finish = () => (inviteToken && WORTHWISE_URL ? window.location.assign(`${WORTHWISE_URL.replace(/\/$/, '')}/?signin=1`) : navigate(next))
   const [tab, setTab] = useState<'login' | 'register'>(inviteToken ? 'register' : 'login')
   const [mfaState, setMfaState] = useState<{ token: string; orgId: string | null } | null>(null)
   const [mfaCode, setMfaCode] = useState('')
@@ -104,7 +108,7 @@ export function LoginPage() {
       }
 
       login(resp.access_token, resp.refresh_token)
-      navigate(next)
+      finish()
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: unknown } } }
       const detail = e?.response?.data?.detail
@@ -131,7 +135,7 @@ export function LoginPage() {
         return
       }
       login(resp.access_token, resp.refresh_token)
-      navigate(next)
+      finish()
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: unknown } } }
       const d = e?.response?.data?.detail
@@ -153,7 +157,7 @@ export function LoginPage() {
 
       const resp = await authApi.switchOrg(orgId)
       completeOrgSelection(resp.access_token, resp.refresh_token)
-      navigate(next)
+      finish()
     } catch {
       setError('Failed to select organization. Please try again.')
     } finally {
@@ -166,6 +170,11 @@ export function LoginPage() {
     setSuccess(null)
     try {
       await authApi.register(registrationPayload(data, inviteToken))
+      if (inviteToken && WORTHWISE_URL) {
+        // sign them in with what they just typed, so they do not have to do it again
+        await onLogin({ email: data.email.trim(), password: data.password })
+        return
+      }
       setSuccess(inviteToken
         ? 'Account created and you have joined the organization! You can now sign in.'
         : 'Account created! You can now sign in.')

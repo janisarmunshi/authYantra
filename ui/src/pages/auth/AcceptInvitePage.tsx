@@ -67,7 +67,7 @@ export function AcceptInvitePage() {
           <h2 className="text-lg font-semibold text-slate-900">You have joined the organization</h2>
           <p className="text-sm text-slate-600">Open the app and sign in. You will start in this organization.</p>
           <div className="flex flex-wrap justify-center gap-2 pt-1">
-            {APP_URL && <a href={APP_URL} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium">Open WorthWise</a>}
+            {APP_URL && <a href={`${APP_URL.replace(/\/$/, '')}/?signin=1`} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium">Open WorthWise</a>}
             <Link to="/" className="px-4 py-2 border border-slate-300 rounded-lg text-sm text-slate-700 hover:bg-slate-50">Go to authYantra</Link>
           </div>
         </div>
@@ -75,7 +75,7 @@ export function AcceptInvitePage() {
       {state.kind === 'failed' && (
         <div className="space-y-3">
           <Problem message={state.message} />
-          {state.used && APP_URL && <p className="text-sm text-slate-600 text-center">If you have already joined, <a className="text-indigo-600 underline" href={APP_URL}>open WorthWise</a> and sign in.</p>}
+          {state.used && APP_URL && <p className="text-sm text-slate-600 text-center">If you have already joined, <a className="text-indigo-600 underline" href={`${APP_URL.replace(/\/$/, '')}/?signin=1`}>open WorthWise</a> and sign in.</p>}
           {state.wrongAccount && (
             <p className="text-sm text-slate-600 text-center">
               You are signed in as a different person.{' '}
