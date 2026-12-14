@@ -65,12 +65,15 @@ async def _revoke_tokens(db: AsyncSession, user_id: UUID) -> None:
 async def request(db: AsyncSession, user: User) -> datetime:
     """Close the account now; returns when it will be erased."""
     raw = secrets.token_urlsafe(32)
+    targets = await WebhookService.resolve_user_targets(db, user.id)
     user.deletion_requested_at = datetime.utcnow()
     user.deletion_token_hash = _hash(raw)
     user.is_active = False
     await _revoke_tokens(db, user.id)
     await AuditService.log(db, "user.deletion_requested", user_id=user.id, resource_type="user", resource_id=str(user.id))
     await db.commit()
+    # apps refuse the person's current tokens now; memberships stay, in case they keep the account
+    WebhookService.dispatch_app_event(targets, "user.sessions_revoked", {"user_id": str(user.id)})
     erase_on = user.deletion_requested_at + timedelta(days=GRACE_DAYS)
     link = f"{get_settings().FRONTEND_URL}/account/keep?token={raw}"
     text = (
