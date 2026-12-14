@@ -93,6 +93,7 @@ class TokenService:
         permissions: Optional[list] = None,
         product_admin: bool = False,
         expires_delta: Optional[timedelta] = None,
+        auth_time: Optional[int] = None,
     ) -> str:
         """``aud`` should be the OAuth client_id for tokens issued via /oauth/token.
         Omit it (or pass None) for authYantra's own first-party session tokens —
@@ -122,6 +123,8 @@ class TokenService:
             data["permissions"] = permissions
         if product_admin:
             data["product_admin"] = True
+        if auth_time:
+            data["auth_time"] = auth_time
         return TokenService._create_token(data=data, expires_delta=expires_delta)
 
     @staticmethod

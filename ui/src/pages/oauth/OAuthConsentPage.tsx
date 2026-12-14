@@ -13,7 +13,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Loader2, KeyRound, AlertCircle, ShieldCheck } from 'lucide-react'
 import { authApi } from '@/api/auth'
-import { tokenStorage, isTokenExpired } from '@/utils/token'
+import { tokenStorage, isTokenExpired, parseJwtPayload } from '@/utils/token'
 import { useAuth } from '@/context/AuthContext'
 import {
   loginSchema, registerSchema, type LoginForm, type RegisterForm,
@@ -40,6 +40,8 @@ export function OAuthConsentPage() {
   const codeChallenge = params.get('code_challenge') ?? ''
   const codeChallengeMethod = params.get('code_challenge_method') ?? 'S256'
   const nonce = params.get('nonce') ?? ''
+  // the app wants the person to type their password again (e.g. before showing a secret)
+  const freshLogin = params.get('prompt') === 'login'
 
   const [status, setStatus] = useState<'loading' | 'login' | 'authorizing' | 'error'>('loading')
   const [errorMsg, setErrorMsg] = useState('')
@@ -69,6 +71,7 @@ export function OAuthConsentPage() {
     if (codeChallenge) p.set('code_challenge', codeChallenge)
     if (codeChallengeMethod) p.set('code_challenge_method', codeChallengeMethod)
     if (nonce) p.set('nonce', nonce)
+    if (freshLogin) p.set('prompt', 'login')
     return `/oauth/authorize?${p.toString()}`
   }
 
@@ -130,7 +133,10 @@ export function OAuthConsentPage() {
     // Read the stored token directly: the AuthContext user is not populated yet on a
     // fresh page load (e.g. returning from Google), which would show the form again.
     const existing = tokenStorage.getAccessToken()
-    if (existing && !isTokenExpired(existing)) {
+    // with prompt=login only a sign-in from the last two minutes counts (e.g. just back from Google)
+    const iat = existing ? Number(parseJwtPayload(existing)?.iat ?? 0) : 0
+    const fresh = !freshLogin || Date.now() / 1000 - iat < 110
+    if (existing && !isTokenExpired(existing) && fresh) {
       // Already logged in — go straight to authorization
       completeAuthorization()
     } else {
@@ -315,7 +321,9 @@ export function OAuthConsentPage() {
               </div>
 
               <p className="text-sm text-slate-500 mb-5">
-                {tab === 'login' ? 'Sign in' : 'Create an account'} to authorize <strong>{appName}</strong> to access your authYantra account.
+                {freshLogin
+                  ? <>For your safety, confirm your password to continue in <strong>{appName}</strong>.</>
+                  : <>{tab === 'login' ? 'Sign in' : 'Create an account'} to authorize <strong>{appName}</strong> to access your authYantra account.</>}
               </p>
 
               {tab === 'login' ? (

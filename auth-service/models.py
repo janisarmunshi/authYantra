@@ -583,6 +583,8 @@ class OAuth2AuthCode(Base):
     code_challenge = Column(String(255), nullable=True)
     code_challenge_method = Column(String(10), nullable=True)
     nonce = Column(String(255), nullable=True)
+    # when the person last typed their password (epoch seconds), for apps that asked prompt=login
+    auth_time = Column(Integer, nullable=True)
     expires_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

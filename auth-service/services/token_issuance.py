@@ -25,6 +25,7 @@ async def issue_app_tokens(
     user: User,
     org_id: Optional[UUID],
     scopes: Optional[Sequence[str]] = None,
+    auth_time: Optional[int] = None,
 ) -> dict:
     """Mint an access/refresh token pair for ``user`` acting in ``org_id`` on ``app``.
 
@@ -50,6 +51,7 @@ async def issue_app_tokens(
         permissions=permissions,
         product_admin=product_admin,
         expires_delta=timedelta(seconds=app.access_token_lifetime),
+        auth_time=auth_time,
     )
     refresh_token = TokenService.create_refresh_token(user.id, org_id, aud=app.client_id)
     # RefreshToken.expires_at is a tz-naive UTC column.

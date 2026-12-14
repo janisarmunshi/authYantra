@@ -16,6 +16,7 @@ OIDC:
 import base64
 import hashlib
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlencode
@@ -42,6 +43,8 @@ settings = get_settings()
 _pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 STANDARD_SCOPES = {"openid", "profile", "email", "offline_access"}
+# a session counts as a fresh sign-in for prompt=login within this long of signing in
+FRESH_LOGIN_SECONDS = 120
 CODE_EXPIRE_SECONDS = 600   # 10 minutes
 
 
@@ -157,6 +160,7 @@ async def authorize(
     code_challenge_method: Optional[str] = "S256",
     nonce: Optional[str] = None,
     screen_hint: Optional[str] = None,
+    prompt: Optional[str] = None,
     authorization: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db_session),
 ):
@@ -194,6 +198,7 @@ async def authorize(
                 "code_challenge_method": code_challenge_method or "S256",
                 "nonce": nonce or "",
                 "screen_hint": "signup" if screen_hint == "signup" else "",
+                "prompt": "login" if prompt == "login" else "",
             }.items() if v
         })
         return RedirectResponse(
@@ -210,6 +215,17 @@ async def authorize(
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if not user or not user.is_active or user.is_blocked:
         raise HTTPException(status_code=401, detail="Invalid token")
+
+    # prompt=login: the app wants proof the person just signed in (e.g. before showing a secret).
+    # The console session presented here must be fresh, and its sign-in time travels in the token.
+    auth_time: Optional[int] = None
+    if prompt == "login":
+        payload = TokenService.verify_access_token(TokenService.get_token_from_header(authorization)) or {}
+        iat = payload.get("iat")
+        iat = int(iat.timestamp()) if hasattr(iat, "timestamp") else int(iat or 0)
+        if not iat or time.time() - iat > FRESH_LOGIN_SECONDS:
+            raise HTTPException(status_code=401, detail="login_required")
+        auth_time = iat
 
     # The session's org is honoured only when it is one of this app's tenants and
     # the user actively belongs to it. Otherwise pick (or provision) a tenant org.
@@ -236,6 +252,7 @@ async def authorize(
         code_challenge=code_challenge,
         code_challenge_method=code_challenge_method,
         nonce=nonce,
+        auth_time=auth_time,
         expires_at=_now_utc() + timedelta(seconds=CODE_EXPIRE_SECONDS),
     )
     db.add(entry)
@@ -331,7 +348,9 @@ async def token(
             raise HTTPException(status_code=400, detail="User not found, inactive or blocked")
 
         scopes = auth_code.scopes or []
-        tokens = await issue_app_tokens(db, app=app, user=user, org_id=auth_code.org_id, scopes=scopes)
+        tokens = await issue_app_tokens(
+            db, app=app, user=user, org_id=auth_code.org_id, scopes=scopes, auth_time=auth_code.auth_time,
+        )
         await db.commit()
 
         id_token = None
