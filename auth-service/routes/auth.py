@@ -836,6 +836,48 @@ async def delete_account(
     return {"message": "Account deleted. Your personal data has been anonymised."}
 
 
+@router.post("/me/deletion")
+async def request_account_deletion(
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Close the account now and erase it after the grace period, unless kept with the emailed link.
+    Refused while the person owns organizations that other people use."""
+    from services import account_deletion
+
+    token = TokenService.get_token_from_header(authorization)
+    payload = TokenService.verify_access_token(token) if token else None
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    user = await UserService.get_user_by_id(db, UUID(payload.get("sub")))
+    if not user or not user.is_active:
+        raise HTTPException(status_code=404, detail="User not found")
+    blocking = await account_deletion.orgs_to_hand_over(db, user.id)
+    if blocking:
+        raise HTTPException(status_code=409, detail={"code": "hand_over_first", "organizations": blocking})
+    erase_on = await account_deletion.request(db, user)
+    return {"erase_on": erase_on.isoformat() + "Z", "grace_days": account_deletion.GRACE_DAYS}
+
+
+class KeepAccountRequest(BaseModel):
+    token: str
+
+
+@router.post("/deletion/cancel")
+@limiter.limit("10/minute")
+async def cancel_account_deletion(
+    request: Request,
+    body: KeepAccountRequest,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Keep an account whose deletion was asked for, using the emailed link."""
+    from services import account_deletion
+
+    if not await account_deletion.cancel(db, body.token):
+        raise HTTPException(status_code=400, detail="This link is not valid or has expired")
+    return {"message": "Your account is kept. You can sign in again."}
+
+
 @router.patch("/me/deactivate")
 async def deactivate_account(
     authorization: str = Header(...),

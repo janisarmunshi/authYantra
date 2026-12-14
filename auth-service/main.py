@@ -7,6 +7,7 @@ from pathlib import Path
 from sqlalchemy import text
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+import asyncio
 import logging
 
 from config import get_settings
@@ -82,6 +83,25 @@ async def _run_compat_migrations(conn):
             logger.warning("Compat migration skipped (%s): %s", sql[:60], e)
 
 
+async def _purge_deleted_accounts_hourly():
+    """Erase accounts whose deletion grace period is over."""
+    from database import AsyncSessionLocal
+    from services import account_deletion
+
+    while True:
+        await asyncio.sleep(60)
+        try:
+            async with AsyncSessionLocal() as db:
+                n = await account_deletion.purge_due(db)
+            if n:
+                logger.info("Erased %d account(s) after their deletion grace period", n)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Account purge failed; will retry")
+        await asyncio.sleep(3600 - 60)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting authYantra IAM Service")
@@ -90,7 +110,9 @@ async def lifespan(app: FastAPI):
         await conn.run_sync(Base.metadata.create_all)
         # Apply pre-007 compat shims for legacy deployments that haven't run Alembic
         await _run_compat_migrations(conn)
+    purge_task = asyncio.create_task(_purge_deleted_accounts_hourly())
     yield
+    purge_task.cancel()
     logger.info("Shutting down authYantra IAM Service")
     await async_engine.dispose()
 

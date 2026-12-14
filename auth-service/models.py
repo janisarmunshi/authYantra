@@ -121,6 +121,9 @@ class User(Base):
     blocked_at = Column(DateTime, nullable=True)
     blocked_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     last_login_at = Column(DateTime, nullable=True)
+    # account deletion requested: closed now, erased after a grace period unless cancelled by email link
+    deletion_requested_at = Column(DateTime, nullable=True)
+    deletion_token_hash = Column(String(64), nullable=True, unique=True)
     mfa_enabled = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

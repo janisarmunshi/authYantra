@@ -11,6 +11,7 @@ import { Loader2 } from 'lucide-react'
 
 // the admin screens load when opened; signing in only needs the sign-in and consent pages
 const ForgotPasswordPage = lazy(() => import('@/pages/auth/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })))
+const KeepAccountPage = lazy(() => import('@/pages/auth/KeepAccountPage').then((m) => ({ default: m.KeepAccountPage })))
 const ResetPasswordPage = lazy(() => import('@/pages/auth/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage })))
 const GoogleCallbackPage = lazy(() => import('@/pages/auth/GoogleCallbackPage').then((m) => ({ default: m.GoogleCallbackPage })))
 const DashboardPage = lazy(() => import('@/pages/DashboardPage').then((m) => ({ default: m.DashboardPage })))
@@ -55,6 +56,8 @@ function App() {
       <Route path="/accept-invite" element={<AcceptInvitePage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
+      {/* "Keep my account" link from the account-closed email */}
+      <Route path="/account/keep" element={<KeepAccountPage />} />
       {/* Public OAuth consent page — no auth wrapper, handles its own login */}
       <Route path="/oauth/consent" element={<OAuthConsentPage />} />
       {/* Google OAuth redirect target — exchanges code for tokens */}
