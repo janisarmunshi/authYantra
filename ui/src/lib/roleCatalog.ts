@@ -16,14 +16,14 @@ export interface AppCatalog {
   roles: CatalogRole[]
 }
 
-/** WorthWise permissions in the order they are offered, with plain labels. */
+/** CountPanda permissions in the order they are offered, with plain labels. */
 export const PERMISSION_LABELS: [string, string][] = [
   ['transaction.create', 'Enter transactions'],
   ['transaction.journal', 'Post journal entries without cash or bank lines'],
   ['account.manage', 'Create and change accounts'],
   ['instrument.manage', 'Manage investments and instruments'],
   ['report.view', 'See reports'],
-  ['transaction.view_shadow', 'Full amounts, once switched on for the person in WorthWise'],
+  ['transaction.view_shadow', 'Full amounts, once switched on for the person in CountPanda'],
   ['budget.manage', 'Manage budgets'],
   ['project.manage', 'Manage projects'],
   ['vault.read', 'Open vaults'],

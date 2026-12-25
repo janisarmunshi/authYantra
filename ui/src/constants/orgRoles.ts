@@ -1,7 +1,7 @@
 /**
  * Roles a member can hold in an organization, used when the org's own role catalog is not known.
  *
- * WorthWise organizations accept their catalog's roles: these built-in ones plus roles they create
+ * CountPanda organizations accept their catalog's roles: these built-in ones plus roles they create
  * (the server answers 400 to anything else and has the last word).
  */
 export const WORTHWISE_ROLES = ['owner', 'admin', 'editor', 'member', 'viewer', 'auditor'] as const
@@ -26,7 +26,7 @@ export interface RoleGroup {
 /** The role choices, in groups. An invite cannot make someone an owner. */
 export function roleGroups(opts: { includeOwner: boolean }): RoleGroup[] {
   return [
-    { label: 'WorthWise roles', roles: WORTHWISE_ROLES.filter((r) => opts.includeOwner || r !== 'owner') },
+    { label: 'CountPanda roles', roles: WORTHWISE_ROLES.filter((r) => opts.includeOwner || r !== 'owner') },
     { label: 'Other roles', roles: [...OTHER_ROLES] },
   ]
 }
