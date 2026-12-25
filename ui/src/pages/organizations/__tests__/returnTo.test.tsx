@@ -7,7 +7,7 @@ vi.mock('@/api/organizations', () => ({
   organizationsApi: {
     getById: vi.fn().mockResolvedValue({
       id: 'org-1', name: 'Acme', description: null,
-      return_to_origins: ['https://worthwise.marketmantra.tech'],
+      return_to_origins: ['https://countpanda.com'],
     }),
     listMembers: vi.fn().mockResolvedValue([]),
     listInvites: vi.fn().mockResolvedValue([]),
@@ -39,9 +39,9 @@ describe('OrganizationDetailPage return_to', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('shows a back link for a registered origin', async () => {
-    renderAt('?return_to=https://worthwise.marketmantra.tech/members')
-    const link = await screen.findByRole('link', { name: /back to worthwise\.marketmantra\.tech/i })
-    expect(link).toHaveAttribute('href', 'https://worthwise.marketmantra.tech/members')
+    renderAt('?return_to=https://countpanda.com/members')
+    const link = await screen.findByRole('link', { name: /back to countpanda\.com/i })
+    expect(link).toHaveAttribute('href', 'https://countpanda.com/members')
   })
 
   it('shows no back link for an unregistered origin', async () => {

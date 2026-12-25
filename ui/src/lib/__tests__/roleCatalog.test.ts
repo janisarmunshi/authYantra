@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { copyRole, roleGroupsFrom, roleNameError, toRoleName, PERMISSION_LABELS, type AppCatalog } from '@/lib/roleCatalog'
 
 const catalog: AppCatalog = {
-  app_id: 'a1', app_name: 'WorthWise',
+  app_id: 'a1', app_name: 'CountPanda',
   roles: [
     { role: 'owner', permissions: ['x'], builtin: true, customized: false, default_permissions: ['x'] },
     { role: 'editor', permissions: ['transaction.create'], builtin: true, customized: false, default_permissions: ['transaction.create'] },
@@ -13,7 +13,7 @@ const catalog: AppCatalog = {
 describe('roleGroupsFrom', () => {
   it("lists built-in roles then the org's own, owner only where allowed", () => {
     expect(roleGroupsFrom([catalog], { includeOwner: false })).toEqual([
-      { label: 'WorthWise roles', roles: ['editor'] },
+      { label: 'CountPanda roles', roles: ['editor'] },
       { label: 'Your roles', roles: ['accountant'] },
     ])
     expect(roleGroupsFrom([catalog], { includeOwner: true })[0].roles).toEqual(['owner', 'editor'])
@@ -45,7 +45,7 @@ describe('role names', () => {
 })
 
 describe('PERMISSION_LABELS', () => {
-  it('covers the WorthWise permissions, each with a plain label', () => {
+  it('covers the CountPanda permissions, each with a plain label', () => {
     const keys = PERMISSION_LABELS.map(([k]) => k)
     for (const p of ['transaction.create', 'transaction.journal', 'account.manage', 'report.view', 'transaction.view_shadow', 'member.manage']) {
       expect(keys).toContain(p)

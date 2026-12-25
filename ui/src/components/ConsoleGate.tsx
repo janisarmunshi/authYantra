@@ -36,7 +36,7 @@ export function ConsoleGate({ children }: { children: ReactNode }) {
           <KeyRound className="h-6 w-6 text-white" />
         </div>
         <h1 className="text-lg font-semibold text-slate-800">This console is for administrators</h1>
-        <p className="text-sm text-slate-600">Your account works in WorthWise. Ask an administrator if you need changes to your access.</p>
+        <p className="text-sm text-slate-600">Your account works in CountPanda. Ask an administrator if you need changes to your access.</p>
         {adminOrgs.length > 0 && (
           <div className="space-y-2">
             <p className="text-sm text-slate-600">You manage another organization:</p>
@@ -57,7 +57,7 @@ export function ConsoleGate({ children }: { children: ReactNode }) {
           </div>
         )}
         <div className="flex justify-center gap-3">
-          {APP_URL && <a href={`${APP_URL.replace(/\/$/, '')}/?signin=1`} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium">Open WorthWise</a>}
+          {APP_URL && <a href={`${APP_URL.replace(/\/$/, '')}/?signin=1`} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium">Open CountPanda</a>}
           <button onClick={logout} className="px-4 py-2 border border-slate-300 rounded-lg text-sm text-slate-700 hover:bg-slate-50">Sign out</button>
         </div>
       </div>

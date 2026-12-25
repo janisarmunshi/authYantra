@@ -11,7 +11,7 @@ from services.token_service import TokenService
 from tests.test_auth import client, test_db  # noqa: F401  (fixtures)
 from tests.test_tenant_provisioning import _new_user, _platform_app
 
-WW = "https://worthwise.marketmantra.tech"
+WW = "https://countpanda.com"
 
 
 @pytest.fixture
