@@ -873,9 +873,14 @@ async def cancel_account_deletion(
     """Keep an account whose deletion was asked for, using the emailed link."""
     from services import account_deletion
 
-    if not await account_deletion.cancel(db, body.token):
+    user = await account_deletion.cancel(db, body.token)
+    if user is None:
         raise HTTPException(status_code=400, detail="This link is not valid or has expired")
-    return {"message": "Your account is kept. You can sign in again."}
+    # keeping the account never lifts a block an administrator placed
+    if user.is_blocked:
+        return {"message": "Your account is kept, but an administrator has blocked it, so you cannot sign in yet.",
+                "blocked": True}
+    return {"message": "Your account is kept. You can sign in again.", "blocked": False}
 
 
 @router.patch("/me/deactivate")

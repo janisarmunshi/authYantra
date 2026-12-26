@@ -136,18 +136,18 @@ async def restore(db: AsyncSession, user: User, actor_id: UUID) -> None:
     await db.commit()
 
 
-async def cancel(db: AsyncSession, raw: str) -> bool:
+async def cancel(db: AsyncSession, raw: str) -> Optional[User]:
     user = (await db.execute(select(User).where(User.deletion_token_hash == _hash(raw)))).scalar_one_or_none()
     if user is None or user.deletion_requested_at is None:
-        return False
+        return None
     if user.deletion_requested_at < datetime.utcnow() - timedelta(days=GRACE_DAYS):
-        return False
+        return None
     user.deletion_requested_at = None
     user.deletion_token_hash = None
     user.is_active = True
     await AuditService.log(db, "user.deletion_cancelled", user_id=user.id, resource_type="user", resource_id=str(user.id))
     await db.commit()
-    return True
+    return user
 
 
 async def anonymise(db: AsyncSession, user: User) -> None:

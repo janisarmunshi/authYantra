@@ -117,7 +117,34 @@ async def test_restore_keeps_block(client, test_db, platform, mails):
     client.post(f"/admin/users/{alice_id}/restore", headers=h)
     assert (await _fresh(test_db, alice_id)).is_blocked is True
     r = client.post("/auth/login", json={"email": "alice@example.com", "password": "securepassword123"})
-    assert r.status_code != 200
+    assert r.status_code == 403 and "blocked" in r.json()["detail"].lower()
+
+
+async def test_block_refuses_self_and_other_super_users(client, test_db, platform):
+    p = platform
+    other = await _make_super_user(test_db, p["home"], "su2@example.com")
+    other_id, su_id = other.id, p["su"].id
+    h = hdr(p["su"], p["su_own"])  # signed in to their own organization, still the super user
+    r = client.post(f"/admin/users/{su_id}/block", json={"reason": "x"}, headers=h)
+    assert r.status_code == 400, r.text
+    r = client.post(f"/admin/users/{other_id}/block", json={"reason": "x"}, headers=h)
+    assert r.status_code == 409 and "runs the platform" in r.json()["detail"]
+    assert (await _fresh(test_db, su_id)).is_blocked is False
+    assert (await _fresh(test_db, other_id)).is_blocked is False
+
+
+async def test_keep_link_on_blocked_account_says_it_stays_blocked(client, test_db, platform, mails):
+    from tests.test_account_deletion import _token_from
+    p = platform
+    alice_id = p["alice"].id
+    h = hdr(p["su"], p["home"])
+    client.post(f"/admin/users/{alice_id}/block", json={"reason": "abuse"}, headers=h)
+    client.post(f"/admin/users/{alice_id}/deletion", json={"reason": "abuse"}, headers=h)
+    await _settle()
+    r = client.post("/auth/deletion/cancel", json={"token": _token_from(mails[0][2])})
+    assert r.status_code == 200, r.text
+    assert r.json()["blocked"] is True and "can sign in" not in r.json()["message"]
+    assert (await _fresh(test_db, alice_id)).is_blocked is True
 
 
 async def test_platform_org_super_user_cannot_be_removed_or_demoted(client, test_db, platform):

@@ -93,11 +93,27 @@ describe('User detail', () => {
     await waitFor(() => expect(block).toHaveBeenCalledWith('u1', 'spam'))
   })
 
+  it('tells the admin the reason is shown to the person and when sessions end', async () => {
+    at('/platform/users/u1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Block account' }))
+    expect(screen.getByLabelText('Reason for blocking').getAttribute('placeholder')).toMatch(/shown to them when they try to sign in/i)
+    expect(screen.getByText(/within 15 minutes/)).toBeInTheDocument()
+  })
+
+  it('offers neither block nor delete on the account of someone who runs the platform', async () => {
+    user.mockResolvedValue({ ...ama, is_super_user: true })
+    at('/platform/users/u1')
+    expect(await screen.findByText(/runs the platform/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Block account' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete account' })).toBeNull()
+  })
+
   it('says when the account will be erased and what goes with it before deleting', async () => {
     deleteAccount.mockResolvedValue({ erase_on: '2027-01-02T00:00:00Z', grace_days: 7, erased_with_account: ['Just me'] })
     at('/platform/users/u1')
     fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
     expect(screen.getByText(/in 7 days/)).toBeInTheDocument()
+    expect(screen.getByText(/no other active member/)).toBeInTheDocument()
     expect(screen.getByText(/Just me/, { selector: 'li' })).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Reason for deleting'), { target: { value: 'asked by email' } })
     fireEvent.click(screen.getByRole('button', { name: 'Close account' }))

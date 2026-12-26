@@ -10,11 +10,13 @@ export function KeepAccountPage() {
   const [searchParams] = useSearchParams()
   const token = searchParams.get('token') ?? ''
   const [state, setState] = useState<State>(token ? 'ask' : 'invalid')
+  const [blocked, setBlocked] = useState(false)
 
   const keep = async () => {
     setState('working')
     try {
-      await authApi.keepAccount(token)
+      const r = await authApi.keepAccount(token)
+      setBlocked(r?.blocked === true)
       setState('kept')
     } catch {
       setState('invalid')
@@ -40,8 +42,7 @@ export function KeepAccountPage() {
               </div>
               <h2 className="text-lg font-semibold text-slate-800 mb-2">Keep your account?</h2>
               <p className="text-sm text-slate-500 mb-6">
-                Your account is closed and waiting to be erased. Keep it and you can sign in again, with
-                everything as it was.
+                Your account is closed and waiting to be erased. Keep it and everything stays as it was.
               </p>
               <button
                 type="button"
@@ -61,10 +62,17 @@ export function KeepAccountPage() {
                 <CheckCircle2 className="h-6 w-6 text-emerald-600" />
               </div>
               <h2 className="text-lg font-semibold text-slate-800 mb-2">Your account is kept</h2>
-              <p className="text-sm text-slate-500">
-                You can sign in again in the app you use. If you did not ask for the deletion, change your
-                password after signing in.
-              </p>
+              {blocked ? (
+                <p className="text-sm text-slate-500">
+                  An administrator has blocked this account, so you cannot sign in yet. Contact them to have the
+                  block lifted.
+                </p>
+              ) : (
+                <p className="text-sm text-slate-500">
+                  You can sign in again in the app you use. If you did not ask for the deletion, change your
+                  password after signing in.
+                </p>
+              )}
             </>
           )}
 

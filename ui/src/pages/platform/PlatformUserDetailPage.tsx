@@ -51,19 +51,19 @@ function Actions({ u }: { u: PlatformUser }) {
         {u.is_blocked ? (
           <button type="button" onClick={() => unblock.mutate()} disabled={unblock.isPending}
             className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm">Unblock account</button>
-        ) : (
+        ) : !u.is_super_user && (
           <button type="button" onClick={() => start('block')} className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm">Block account</button>
         )}
-        {!u.deletion_requested_at && (u.is_super_user
-          ? <p className="text-xs text-slate-500 self-center">This person runs the platform; remove their super_user role before closing the account.</p>
-          : <button type="button" onClick={() => start('delete')} className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 text-sm">Delete account</button>)}
+        {u.is_super_user
+          ? <p className="text-xs text-slate-500 self-center">This person runs the platform; remove their super_user role before blocking or closing the account.</p>
+          : !u.deletion_requested_at && <button type="button" onClick={() => start('delete')} className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 text-sm">Delete account</button>}
       </div>
 
       {open === 'block' && (
         <div className="space-y-2 border-t border-slate-100 pt-3">
-          <p className="text-sm text-slate-700">Blocking signs them out everywhere and stops every sign-in until you unblock.</p>
+          <p className="text-sm text-slate-700">Blocking stops every sign-in until you unblock and ends their sessions; a session already open stops working within 15 minutes.</p>
           <input aria-label="Reason for blocking" value={reason} maxLength={255} onChange={(e) => setReason(e.target.value)}
-            placeholder="Reason (kept in the audit log)" className="px-3 py-2 border border-slate-300 rounded-lg text-sm w-full max-w-md" />
+            placeholder="Reason (shown to them when they try to sign in, and kept in the audit log)" className="px-3 py-2 border border-slate-300 rounded-lg text-sm w-full max-w-md" />
           <div className="flex gap-2">
             <button type="button" disabled={!reason.trim() || block.isPending} onClick={() => block.mutate()}
               className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-sm disabled:opacity-50">Block</button>
@@ -79,7 +79,7 @@ function Actions({ u }: { u: PlatformUser }) {
           </p>
           {u.erased_with_account.length > 0 && (
             <div className="text-sm text-slate-700">
-              These organizations have no other member and will be erased with it:
+              These organizations have no other active member and will be erased with it:
               <ul className="list-disc ml-5">{u.erased_with_account.map((n) => <li key={n}>{n}</li>)}</ul>
             </div>
           )}

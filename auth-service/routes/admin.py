@@ -505,6 +505,11 @@ async def block_account(user_id: UUID, data: ReasonRequest, authorization: str =
     """Block the whole account: no sign-in anywhere, every session ended (super admin only)."""
     info = await _require_super(db, authorization)
     user = await _target(db, user_id)
+    # blocking a super user (or yourself) could leave nobody able to run the platform
+    if str(user_id) == info["user_id"]:
+        raise HTTPException(status_code=400, detail="You cannot block your own account")
+    if await AuthService.is_super_user(db, str(user_id)):
+        raise HTTPException(status_code=409, detail="This person runs the platform; remove their super_user role first")
     targets = await WebhookService.resolve_user_targets(db, user_id)
     user.is_blocked = True
     user.blocked_reason = data.reason

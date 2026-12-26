@@ -61,7 +61,7 @@ export const authApi = {
     apiClient.post('/auth/reset-password', { token, new_password }).then((r) => r.data),
 
   keepAccount: (token: string) =>
-    apiClient.post('/auth/deletion/cancel', { token }).then((r) => r.data),
+    apiClient.post<{ message: string; blocked?: boolean }>('/auth/deletion/cancel', { token }).then((r) => r.data),
 
   deactivateMe: () =>
     apiClient.patch('/auth/me/deactivate').then((r) => r.data),
