@@ -12,6 +12,7 @@ function OrganizationsList() {
   const { data: orgs = [], isLoading } = useQuery({
     queryKey: ['platform-orgs', search],
     queryFn: () => platformApi.orgs(search ? { search } : {}),
+    placeholderData: (prev) => prev,
   })
   // personal organizations (one member) are most of the list; the platform organization always shows
   const shown = orgs.filter((o) => !hideSolo || o.is_platform || o.member_count > 1)
