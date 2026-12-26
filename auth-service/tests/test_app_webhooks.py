@@ -114,10 +114,18 @@ async def test_deactivation_fires_member_removed(client, world, captured):
     assert captured == [("member.removed", HOOK_URL, {"org_id": str(org_a.id), "user_id": str(member.id)})]
 
 
-async def test_user_blocked_fires_once_per_linked_org(client, world, captured):
-    _, owner, member, org_a, org_b, _ = world
+async def test_user_blocked_fires_once_per_linked_org(client, test_db, world, captured, monkeypatch):
+    # blocking reaches the whole account, so the platform super user does it
+    from config import get_settings
+    from tests.test_app_role_catalog import _make_super_user
+    _, _, member, org_a, org_b, _ = world
+    home = Organization(id=uuid4(), name="Platform home")
+    test_db.add(home)
+    await test_db.commit()
+    monkeypatch.setattr(get_settings(), "PLATFORM_ORG_ID", str(home.id))
+    su = await _make_super_user(test_db, home, "su-hooks@example.com")
     r = client.post(f"/orgs/{org_a.id}/users/{member.id}/block", json={"reason": "abuse"},
-                    headers=_hdrs(owner, org_a))
+                    headers=_hdrs(su, home))
     assert r.status_code == 200, r.text
     assert captured == [("user.blocked", HOOK_URL, {"user_id": str(member.id)})] * 2
 
