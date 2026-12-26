@@ -54,6 +54,27 @@ async def orgs_to_hand_over(db: AsyncSession, user_id: UUID) -> list[str]:
     return sorted(names)
 
 
+async def orgs_erased_with(db: AsyncSession, user_id: UUID) -> list[str]:
+    """Names of the organizations erasing this account would delete: every one the person belongs to that has
+    no other active member (the same rule purge_due applies)."""
+    org_ids = (await db.execute(
+        select(UserOrganization.org_id).where(UserOrganization.user_id == user_id)
+    )).scalars().all()
+    names = []
+    for org_id in org_ids:
+        others = (await db.execute(
+            select(func.count()).select_from(UserOrganization).where(
+                UserOrganization.org_id == org_id, UserOrganization.user_id != user_id,
+                UserOrganization.is_active == True,  # noqa: E712
+            )
+        )).scalar_one()
+        if not others:
+            org = await db.get(Organization, org_id)
+            if org is not None:
+                names.append(org.name)
+    return sorted(names)
+
+
 async def _revoke_tokens(db: AsyncSession, user_id: UUID) -> None:
     rows = (await db.execute(
         select(RefreshToken).where(RefreshToken.user_id == user_id, RefreshToken.is_revoked == False)  # noqa: E712

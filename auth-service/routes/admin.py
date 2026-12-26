@@ -1,7 +1,7 @@
 """Admin endpoints — audit logs, global user management, reporting."""
 import csv
 import io
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 from uuid import UUID
 
@@ -15,6 +15,8 @@ from sqlalchemy.orm import selectinload
 from database import get_db_session
 from models import AuditLog, Organization, RegisteredApp, User, UserOrganization
 from schemas import AuditLogResponse
+from config import get_settings
+from services import account_deletion
 from services.auth_service import AuthService
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -53,6 +55,7 @@ async def list_all_users(
     is_locked: Optional[bool] = Query(default=None),
     is_blocked: Optional[bool] = Query(default=None),
     is_active: Optional[bool] = Query(default=None),
+    deletion_pending: Optional[bool] = Query(default=None),
     created_after: Optional[datetime] = Query(default=None),
     limit: int = Query(default=50, le=500),
     offset: int = Query(default=0, ge=0),
@@ -74,12 +77,22 @@ async def list_all_users(
         q = q.where(User.is_blocked == is_blocked)
     if is_active is not None:
         q = q.where(User.is_active == is_active)
+        if is_active is False:
+            # "inactive" means switched off, not closed and waiting to be erased (that is deletion_pending)
+            q = q.where(User.deletion_requested_at.is_(None))
+    if deletion_pending is not None:
+        q = q.where(User.deletion_requested_at.is_not(None) if deletion_pending else User.deletion_requested_at.is_(None))
     if created_after:
         q = q.where(User.created_at >= created_after)
 
     q = q.order_by(desc(User.created_at)).offset(offset).limit(limit)
     result = await db.execute(q)
     users = result.scalars().all()
+    counts = dict((await db.execute(
+        select(UserOrganization.user_id, func.count()).where(
+            UserOrganization.user_id.in_([u.id for u in users])
+        ).group_by(UserOrganization.user_id)
+    )).all()) if users else {}
 
     return [
         {
@@ -93,9 +106,59 @@ async def list_all_users(
             "mfa_enabled": u.mfa_enabled,
             "last_login_at": u.last_login_at,
             "created_at": u.created_at,
+            "deletion_requested_at": u.deletion_requested_at,
+            "org_count": counts.get(u.id, 0),
         }
         for u in users
     ]
+
+
+@router.get("/users/{user_id}")
+async def get_user_detail(
+    user_id: UUID,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """One person across the platform: profile, status, every organization and role (super admin only)."""
+    await _require_super(db, authorization)
+    user = await db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    memberships = (await db.execute(
+        select(UserOrganization).options(selectinload(UserOrganization.organization))
+        .where(UserOrganization.user_id == user_id)
+    )).scalars().all()
+    blocker = await db.get(User, user.blocked_by_id) if user.blocked_by_id else None
+    pending = user.deletion_requested_at
+    return {
+        "id": str(user.id),
+        "email": user.email,
+        "username": user.username,
+        "display_name": user.display_name,
+        "is_active": user.is_active,
+        "is_locked": user.is_locked,
+        "is_blocked": bool(user.is_blocked),
+        "blocked_reason": user.blocked_reason,
+        "blocked_at": user.blocked_at,
+        "blocked_by": blocker.email if blocker else None,
+        "mfa_enabled": user.mfa_enabled,
+        "last_login_at": user.last_login_at,
+        "created_at": user.created_at,
+        "deletion_requested_at": pending,
+        "erase_on": pending + timedelta(days=account_deletion.GRACE_DAYS) if pending else None,
+        "is_super_user": await AuthService.is_super_user(db, str(user.id)),
+        "erased_with_account": await account_deletion.orgs_erased_with(db, user.id),
+        "memberships": sorted((
+            {
+                "org_id": str(m.org_id),
+                "org_name": m.organization.name if m.organization else str(m.org_id),
+                "role": m.role,
+                "is_active": m.is_active,
+                "is_default": bool(m.is_default),
+            }
+            for m in memberships
+        ), key=lambda m: m["org_name"].lower()),
+    }
 
 
 @router.get("/stats")
@@ -301,11 +364,19 @@ async def list_all_organizations(
     q = q.order_by(Organization.name).offset(offset).limit(limit)
     result = await db.execute(q)
     orgs = result.scalars().all()
+    counts = dict((await db.execute(
+        select(UserOrganization.org_id, func.count()).where(
+            UserOrganization.org_id.in_([o.id for o in orgs]), UserOrganization.is_active == True,  # noqa: E712
+        ).group_by(UserOrganization.org_id)
+    )).all()) if orgs else {}
+    platform_id = str(get_settings().PLATFORM_ORG_ID or "").strip()
 
     return [
         {
             "id": str(o.id),
             "name": o.name,
+            "member_count": counts.get(o.id, 0),
+            "is_platform": str(o.id) == platform_id,
             "slug": o.slug,
             "description": o.description,
             "is_active": o.is_active,
