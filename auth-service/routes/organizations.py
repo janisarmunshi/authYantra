@@ -116,6 +116,12 @@ async def _assert_org_admin(db, user_id: str, org_id: UUID):
         raise HTTPException(status_code=403, detail="Organization admin access required")
 
 
+async def _assert_super_user(db, user_id: str):
+    """Blocking reaches the whole account (every organization and app), so only the platform super user may."""
+    if not await AuthService.is_super_user(db, user_id):
+        raise HTTPException(status_code=403, detail="Super-admin access required")
+
+
 async def _assert_tenant_role(db, org_id: UUID, role: Optional[str]) -> None:
     """Orgs that are tenants of an app with a role catalog only accept roles from it (built-in or their own)."""
     if role is None:
@@ -480,11 +486,11 @@ async def block_user(
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Manually block a user (admin only). Revokes all their active tokens."""
+    """Block a user's whole account (platform super user only). Revokes all their active tokens."""
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-    await _assert_org_admin(db, user_info["user_id"], org_id)
+    await _assert_super_user(db, user_info["user_id"])
 
     # Verify the target user is a member of this org
     m = await db.execute(
@@ -534,11 +540,11 @@ async def unblock_user(
     authorization: str = Header(...),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Remove a manual block from a user (admin only)."""
+    """Lift a block on a user's account (platform super user only)."""
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
-    await _assert_org_admin(db, user_info["user_id"], org_id)
+    await _assert_super_user(db, user_info["user_id"])
 
     user_result = await db.execute(select(User).where(User.id == user_id))
     target = user_result.scalar_one_or_none()

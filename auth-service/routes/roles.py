@@ -690,11 +690,12 @@ async def delete_user(
     db: AsyncSession = Depends(get_db_session),
 ):
     """
-    Delete a user from an organization.
+    Remove a user from an organization (the account stays; closing an account is
+    POST /admin/users/{id}/deletion, platform super user only).
 
     Access Control:
-    - Only admins and super users can delete users
-    - Cannot delete yourself
+    - Only admins and super users can remove users
+    - Cannot remove yourself
     """
     user_info = AuthService.verify_and_get_user(authorization)
     if not user_info:
@@ -712,12 +713,12 @@ async def delete_user(
         raise HTTPException(status_code=400, detail="You cannot delete your own account")
 
     from services.user_service import LAST_OWNER_ERROR, UserService
-    success, error = await UserService.remove_user_from_org(db, user_id, org_id, delete_user=True)
+    success, error = await UserService.remove_user_from_org(db, user_id, org_id, delete_user=False)
     if not success:
         if error == LAST_OWNER_ERROR:
             raise HTTPException(status_code=409, detail=error)
         raise HTTPException(status_code=404, detail=error or "User not found in this organization")
-    return {"message": "User deleted"}
+    return {"message": "User removed from the organization"}
 
 
 @router.get("/users/{user_id}/roles/{org_id}")
