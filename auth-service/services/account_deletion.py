@@ -84,27 +84,56 @@ async def _revoke_tokens(db: AsyncSession, user_id: UUID) -> None:
 
 
 async def request(db: AsyncSession, user: User) -> datetime:
-    """Close the account now; returns when it will be erased."""
+    """Close the account now, as the person asked; returns when it will be erased."""
+    return await close_account(db, user)
+
+
+async def close_account(
+    db: AsyncSession, user: User, *, by_admin: bool = False, reason: Optional[str] = None,
+    actor_id: Optional[UUID] = None,
+) -> datetime:
+    """Close the account now and email the keep link; returns when it will be erased.
+    by_admin: the platform super user (actor_id) closed it; the email says so instead of "as you asked"."""
     raw = secrets.token_urlsafe(32)
     targets = await WebhookService.resolve_user_targets(db, user.id)
     user.deletion_requested_at = datetime.utcnow()
     user.deletion_token_hash = _hash(raw)
     user.is_active = False
     await _revoke_tokens(db, user.id)
-    await AuditService.log(db, "user.deletion_requested", user_id=user.id, resource_type="user", resource_id=str(user.id))
+    details = {"by_admin": True, "reason": reason} if by_admin else None
+    await AuditService.log(db, "user.deletion_requested", user_id=actor_id if by_admin else user.id,
+                           resource_type="user", resource_id=str(user.id), details=details)
     await db.commit()
     # apps refuse the person's current tokens now; memberships stay, in case they keep the account
     WebhookService.dispatch_app_event(targets, "user.sessions_revoked", {"user_id": str(user.id)})
     erase_on = user.deletion_requested_at + timedelta(days=GRACE_DAYS)
     link = f"{get_settings().FRONTEND_URL}/account/keep?token={raw}"
-    text = (
-        "We have closed your account as you asked. It will be erased on "
-        f"{erase_on:%d %b %Y}.\n\nChanged your mind? Keep your account with this link (valid until then):\n{link}\n\n"
-        "If you did not ask for this, use the link and then change your password."
-    )
+    if by_admin:
+        subject = "Your account has been closed"
+        text = (
+            f"An administrator has closed your account. It will be erased on {erase_on:%d %b %Y}.\n\n"
+            f"If you think this is a mistake, keep your account with this link (valid until then):\n{link}"
+        )
+    else:
+        subject = "Your account is closed and will be erased"
+        text = (
+            "We have closed your account as you asked. It will be erased on "
+            f"{erase_on:%d %b %Y}.\n\nChanged your mind? Keep your account with this link (valid until then):\n{link}\n\n"
+            "If you did not ask for this, use the link and then change your password."
+        )
     html = text.replace("\n", "<br>").replace(link, f'<a href="{link}">{link}</a>')
-    in_background(send_email(user.email, "Your account is closed and will be erased", html, text))
+    in_background(send_email(user.email, subject, html, text))
     return erase_on
+
+
+async def restore(db: AsyncSession, user: User, actor_id: UUID) -> None:
+    """The platform super user reopens an account closed for deletion. A block, if any, stays."""
+    user.deletion_requested_at = None
+    user.deletion_token_hash = None
+    user.is_active = True
+    await AuditService.log(db, "user.deletion_cancelled", user_id=actor_id, resource_type="user",
+                           resource_id=str(user.id), details={"by_admin": True})
+    await db.commit()
 
 
 async def cancel(db: AsyncSession, raw: str) -> bool:

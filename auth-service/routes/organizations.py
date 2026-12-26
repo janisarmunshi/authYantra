@@ -122,6 +122,16 @@ async def _assert_super_user(db, user_id: str):
         raise HTTPException(status_code=403, detail="Super-admin access required")
 
 
+PLATFORM_OWNER_ERROR = "This person runs the platform; remove their super_user role first"
+
+
+async def _refuse_platform_super_user(db, org_id: UUID, user_id: UUID) -> None:
+    """In the platform organization, the member screens never remove, deactivate or change the role of a
+    platform super user, so the platform cannot lose its owner by accident."""
+    if str(org_id) == str(get_settings().PLATFORM_ORG_ID or "").strip() and await AuthService.is_super_user(db, str(user_id)):
+        raise HTTPException(status_code=409, detail=PLATFORM_OWNER_ERROR)
+
+
 async def _assert_tenant_role(db, org_id: UUID, role: Optional[str]) -> None:
     """Orgs that are tenants of an app with a role catalog only accept roles from it (built-in or their own)."""
     if role is None:
@@ -404,6 +414,7 @@ async def update_membership(
     if not user_info:
         raise HTTPException(status_code=401, detail="Authentication required")
     await _assert_org_admin(db, user_info["user_id"], org_id)
+    await _refuse_platform_super_user(db, org_id, user_id)
     await _assert_tenant_role(db, org_id, data.role)
 
     result = await db.execute(
@@ -461,6 +472,7 @@ async def remove_member(
     if not is_super and not is_admin and str(user_id) != requester_id:
         raise HTTPException(status_code=403, detail="Admin access required")
 
+    await _refuse_platform_super_user(db, org_id, user_id)
     # Removing locks the person out and keeps the account, the membership row and their data;
     # an admin restores them with PATCH is_active=true.
     targets = await WebhookService.resolve_app_targets(db, org_id)
