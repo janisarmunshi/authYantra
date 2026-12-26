@@ -23,6 +23,10 @@ const EndpointsPage = lazy(() => import('@/pages/endpoints/EndpointsPage').then(
 const AppsPage = lazy(() => import('@/pages/apps/AppsPage').then((m) => ({ default: m.AppsPage })))
 const ProfilePage = lazy(() => import('@/pages/ProfilePage').then((m) => ({ default: m.ProfilePage })))
 const AuditLogsPage = lazy(() => import('@/pages/audit/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })))
+const PlatformOrganizationsPage = lazy(() => import('@/pages/platform/PlatformOrganizationsPage').then((m) => ({ default: m.PlatformOrganizationsPage })))
+const PlatformOrganizationDetailPage = lazy(() => import('@/pages/platform/PlatformOrganizationDetailPage').then((m) => ({ default: m.PlatformOrganizationDetailPage })))
+const PlatformUsersPage = lazy(() => import('@/pages/platform/PlatformUsersPage').then((m) => ({ default: m.PlatformUsersPage })))
+const PlatformUserDetailPage = lazy(() => import('@/pages/platform/PlatformUserDetailPage').then((m) => ({ default: m.PlatformUserDetailPage })))
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuth()
@@ -80,6 +84,10 @@ function App() {
         <Route path="apps" element={<AppsPage />} />
         <Route path="audit" element={<AuditLogsPage />} />
         <Route path="profile" element={<ProfilePage />} />
+        <Route path="platform/organizations" element={<PlatformOrganizationsPage />} />
+        <Route path="platform/organizations/:orgId" element={<PlatformOrganizationDetailPage />} />
+        <Route path="platform/users" element={<PlatformUsersPage />} />
+        <Route path="platform/users/:userId" element={<PlatformUserDetailPage />} />
         {/* Organization detail now uses search params for tabs */}
       </Route>
 

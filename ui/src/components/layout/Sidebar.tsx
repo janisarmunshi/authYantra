@@ -10,11 +10,20 @@ import {
   ChevronRight,
   KeyRound,
   ClipboardList,
+  Network,
+  UserSearch,
 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import { usePlatformAccess } from '@/components/ConsoleGate'
 import { authApi } from '@/api/auth'
 import { tokenStorage } from '@/utils/token'
 import { cn } from '@/lib/utils'
+
+// shown only to the platform super user
+const platformItems = [
+  { label: 'All organizations', to: '/platform/organizations', icon: Network },
+  { label: 'All users', to: '/platform/users', icon: UserSearch },
+]
 
 const navItems = [
   { label: 'Dashboard', to: '/', icon: LayoutDashboard },
@@ -43,6 +52,29 @@ export function Sidebar({ onClose }: { onClose?: () => void }) {
     logout()
   }
 
+  const platform = usePlatformAccess()
+  const renderItem = ({ label, to, icon: Icon }: { label: string; to: string; icon: typeof Users }) => {
+    const isActive =
+      to === '/' ? location.pathname === '/' : location.pathname.startsWith(to)
+    return (
+      <NavLink
+        key={to}
+        to={to}
+        onClick={onClose}
+        className={cn(
+          'flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors group',
+          isActive
+            ? 'bg-indigo-600 text-white'
+            : 'text-slate-400 hover:text-white hover:bg-slate-800',
+        )}
+      >
+        <Icon className="h-4 w-4 shrink-0" />
+        <span className="flex-1">{label}</span>
+        {isActive && <ChevronRight className="h-3.5 w-3.5 opacity-60" />}
+      </NavLink>
+    )
+  }
+
   return (
     <div className="flex flex-col h-full bg-slate-900 text-slate-100 w-64 shrink-0">
       {/* Brand */}
@@ -60,27 +92,13 @@ export function Sidebar({ onClose }: { onClose?: () => void }) {
 
       {/* Nav */}
       <nav className="flex-1 px-3 py-4 space-y-0.5 overflow-y-auto">
-        {navItems.map(({ label, to, icon: Icon }) => {
-          const isActive =
-            to === '/' ? location.pathname === '/' : location.pathname.startsWith(to)
-          return (
-            <NavLink
-              key={to}
-              to={to}
-              onClick={onClose}
-              className={cn(
-                'flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors group',
-                isActive
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800',
-              )}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              <span className="flex-1">{label}</span>
-              {isActive && <ChevronRight className="h-3.5 w-3.5 opacity-60" />}
-            </NavLink>
-          )
-        })}
+        {navItems.map((item) => renderItem(item))}
+        {platform && (
+          <>
+            <p className="px-3 pt-4 pb-1 text-xs font-semibold text-slate-500">Platform</p>
+            {platformItems.map((item) => renderItem(item))}
+          </>
+        )}
       </nav>
 
       {/* Footer */}

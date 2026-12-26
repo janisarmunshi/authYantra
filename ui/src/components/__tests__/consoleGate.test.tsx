@@ -8,7 +8,9 @@ const completeOrgSelection = vi.fn()
 vi.mock('@/api/auth', () => ({ authApi: { consoleAccess: () => consoleAccess(), switchOrg: (o: string) => switchOrg(o) } }))
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ logout, completeOrgSelection }) }))
 
-import { ConsoleGate } from '@/components/ConsoleGate'
+import { ConsoleGate, usePlatformAccess } from '@/components/ConsoleGate'
+
+function PlatformFlag() { return <p>{usePlatformAccess() ? 'platform: yes' : 'platform: no'}</p> }
 
 const show = () => render(<ConsoleGate><p>admin screens</p></ConsoleGate>)
 
@@ -19,6 +21,16 @@ describe('ConsoleGate', () => {
     consoleAccess.mockResolvedValue({ allowed: true })
     show()
     expect(await screen.findByText('admin screens')).toBeInTheDocument()
+  })
+
+  it('tells the pages whether this is the platform super user', async () => {
+    consoleAccess.mockResolvedValue({ allowed: true, super_user: true })
+    const { unmount } = render(<ConsoleGate><PlatformFlag /></ConsoleGate>)
+    expect(await screen.findByText('platform: yes')).toBeInTheDocument()
+    unmount()
+    consoleAccess.mockResolvedValue({ allowed: true })
+    render(<ConsoleGate><PlatformFlag /></ConsoleGate>)
+    expect(await screen.findByText('platform: no')).toBeInTheDocument()
   })
 
   it('tells anyone else the console is for administrators', async () => {

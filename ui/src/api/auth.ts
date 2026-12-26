@@ -37,7 +37,7 @@ export const authApi = {
   requestNewInviteLink: (token: string) =>
     apiClient.post<{ sent: boolean }>('/auth/invites/request-new-link', { token }).then((r) => r.data),
   consoleAccess: () =>
-    apiClient.get<{ allowed: boolean; admin_orgs?: { id: string; name: string }[] }>('/auth/console-access').then((r) => r.data),
+    apiClient.get<{ allowed: boolean; super_user?: boolean; admin_orgs?: { id: string; name: string }[] }>('/auth/console-access').then((r) => r.data),
 
   switchOrg: (orgId: string) =>
     apiClient.post<TokenResponse>(`/auth/switch-org/${orgId}`).then((r) => r.data),
@@ -61,7 +61,7 @@ export const authApi = {
     apiClient.post('/auth/reset-password', { token, new_password }).then((r) => r.data),
 
   keepAccount: (token: string) =>
-    apiClient.post('/auth/deletion/cancel', { token }).then((r) => r.data),
+    apiClient.post<{ message: string; blocked?: boolean }>('/auth/deletion/cancel', { token }).then((r) => r.data),
 
   deactivateMe: () =>
     apiClient.patch('/auth/me/deactivate').then((r) => r.data),

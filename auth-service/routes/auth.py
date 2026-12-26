@@ -387,14 +387,14 @@ async def console_access(
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     user_id = user_info["sub"]
     if await AuthService.is_super_user(db, user_id):
-        return {"allowed": True, "admin_orgs": []}
+        return {"allowed": True, "admin_orgs": [], "super_user": True}
     org_id = user_info.get("org_id")
     memberships = await UserService.get_user_memberships(db, UUID(user_id))
     managed = [m for m in memberships if m.is_active and m.role in ADMIN_ROLES]
     if org_id and any(str(m.org_id) == str(org_id) for m in managed):
-        return {"allowed": True, "admin_orgs": []}
+        return {"allowed": True, "admin_orgs": [], "super_user": False}
     # organizations they could switch to and manage instead
-    return {"allowed": False, "admin_orgs": [
+    return {"allowed": False, "super_user": False, "admin_orgs": [
         {"id": str(m.org_id), "name": m.organization.name if m.organization else str(m.org_id)} for m in managed
     ]}
 
@@ -873,9 +873,14 @@ async def cancel_account_deletion(
     """Keep an account whose deletion was asked for, using the emailed link."""
     from services import account_deletion
 
-    if not await account_deletion.cancel(db, body.token):
+    user = await account_deletion.cancel(db, body.token)
+    if user is None:
         raise HTTPException(status_code=400, detail="This link is not valid or has expired")
-    return {"message": "Your account is kept. You can sign in again."}
+    # keeping the account never lifts a block an administrator placed
+    if user.is_blocked:
+        return {"message": "Your account is kept, but an administrator has blocked it, so you cannot sign in yet.",
+                "blocked": True}
+    return {"message": "Your account is kept. You can sign in again.", "blocked": False}
 
 
 @router.patch("/me/deactivate")

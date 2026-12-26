@@ -1,9 +1,13 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { KeyRound, Loader2 } from 'lucide-react'
 import { authApi } from '@/api/auth'
 import { useAuth } from '@/context/AuthContext'
 
 const APP_URL = import.meta.env.VITE_WORTHWISE_URL as string | undefined
+
+/** True for the platform super user: the console shows the Platform section. Each Platform endpoint checks again. */
+export const PlatformAccessContext = createContext(false)
+export const usePlatformAccess = () => useContext(PlatformAccessContext)
 
 /** Lets only owners, admins and platform super users into the console; everyone else is pointed to the app. */
 export function ConsoleGate({ children }: { children: ReactNode }) {
@@ -11,11 +15,12 @@ export function ConsoleGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<'checking' | 'allowed' | 'denied'>('checking')
   const [adminOrgs, setAdminOrgs] = useState<{ id: string; name: string }[]>([])
   const [switching, setSwitching] = useState(false)
+  const [superUser, setSuperUser] = useState(false)
 
   useEffect(() => {
     let live = true
     authApi.consoleAccess()
-      .then((r) => { if (!live) return; setAdminOrgs(r.admin_orgs ?? []); setState(r.allowed ? 'allowed' : 'denied') })
+      .then((r) => { if (!live) return; setAdminOrgs(r.admin_orgs ?? []); setSuperUser(r.super_user === true); setState(r.allowed ? 'allowed' : 'denied') })
       // a failed check must not open the console
       .catch(() => live && setState('denied'))
     return () => { live = false }
@@ -28,7 +33,7 @@ export function ConsoleGate({ children }: { children: ReactNode }) {
       </div>
     )
   }
-  if (state === 'allowed') return <>{children}</>
+  if (state === 'allowed') return <PlatformAccessContext.Provider value={superUser}>{children}</PlatformAccessContext.Provider>
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl p-8 text-center space-y-4">
