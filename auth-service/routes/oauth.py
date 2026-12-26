@@ -145,6 +145,20 @@ async def jwks():
 
 
 # ---------------------------------------------------------------------------
+# App name for the access page  GET /oauth/client-info
+# ---------------------------------------------------------------------------
+
+@router.get("/oauth/client-info")
+async def client_info(client_id: str, redirect_uri: str, db: AsyncSession = Depends(get_db_session)):
+    """The name the access page shows ("CountPanda is requesting access"). Answered only for a
+    registered return address, the same check /oauth/authorize makes, so names cannot be listed."""
+    app = await _get_app_by_client_id(db, client_id)
+    if not app or redirect_uri not in (app.redirect_uris or []):
+        raise HTTPException(status_code=404, detail="Unknown app")
+    return {"app_name": app.app_name}
+
+
+# ---------------------------------------------------------------------------
 # Authorization endpoint  GET /oauth/authorize
 # ---------------------------------------------------------------------------
 

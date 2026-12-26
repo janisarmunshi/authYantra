@@ -45,7 +45,17 @@ export function OAuthConsentPage() {
 
   const [status, setStatus] = useState<'loading' | 'login' | 'authorizing' | 'error'>('loading')
   const [errorMsg, setErrorMsg] = useState('')
-  const appName = clientId
+  // the app's own name ("CountPanda"); its client id until the name arrives or if it can't be found
+  const [appName, setAppName] = useState(clientId)
+  useEffect(() => {
+    if (!clientId || !redirectUri) return
+    let live = true
+    Promise.resolve()
+      .then(() => authApi.clientInfo(clientId, redirectUri))
+      .then((info) => { if (live && info?.app_name) setAppName(info.app_name) })
+      .catch(() => { /* keep showing the client id */ })
+    return () => { live = false }
+  }, [clientId, redirectUri])
 
   // an app's "Create account" button asks for the Register tab first
   const [tab, setTab] = useState<'login' | 'register'>(params.get('screen_hint') === 'signup' ? 'register' : 'login')

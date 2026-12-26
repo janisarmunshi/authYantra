@@ -8,6 +8,11 @@ export interface ResetTokenVerifyResponse {
 }
 
 export const authApi = {
+  // the app's name for the access page; only answered for its registered return address
+  clientInfo: (client_id: string, redirect_uri: string) =>
+    apiClient.get<{ app_name: string }>('/oauth/client-info', { params: { client_id, redirect_uri } })
+      .then((r) => r.data),
+
   login: (data: LoginRequest) =>
     apiClient.post<LoginResponse>('/auth/login', { email: data.email, password: data.password })
       .then((r) => r.data),
