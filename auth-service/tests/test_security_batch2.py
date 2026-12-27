@@ -404,3 +404,53 @@ async def test_each_app_hears_once_when_a_user_is_in_several_of_its_organisation
 
     monkeypatch.setattr(WebhookService, "resolve_app_targets", staticmethod(same_app))
     assert await WebhookService.resolve_user_targets(test_db, u.id) == [(app.id, "https://example.com/hook", "secret")]
+
+
+# --- review fix: an access token from before a password change cannot start a new session ----------------
+
+def _sessions_ended(db_user, seconds_from_now):
+    db_user.sessions_ended_at = (datetime.utcnow() + timedelta(seconds=seconds_from_now)).replace(microsecond=0)
+
+
+async def test_a_password_change_records_when_sessions_ended(client, test_db, events):
+    org, app = await _world(test_db)
+    u = await _user(test_db, org, "ended@example.com", "owner")
+    r = client.post("/auth/change-password", headers=_hdr(u, org),
+                    json={"old_password": PASSWORD, "new_password": "Brand-New-Pass99"})
+    assert r.status_code == 200, r.text
+    await test_db.refresh(u)
+    assert u.sessions_ended_at is not None
+
+
+async def test_sign_out_everywhere_records_when_sessions_ended(client, test_db):
+    org, app = await _world(test_db)
+    u = await _user(test_db, org, "ended2@example.com", "owner")
+    assert client.post("/auth/logout-all", headers=_hdr(u, org)).status_code == 200
+    await test_db.refresh(u)
+    assert u.sessions_ended_at is not None
+
+
+async def test_an_access_token_from_before_the_end_starts_no_new_session(client, test_db):
+    org, app = await _world(test_db)
+    u = await _user(test_db, org, "old-token@example.com", "owner")
+    old = _hdr(u, org)
+    _sessions_ended(u, 5)  # sessions ended after this token was made
+    await test_db.commit()
+    assert client.post(f"/auth/switch-org/{org.id}", headers=old).status_code == 401
+    assert client.post(f"/auth/switch-org/{org.id}?client_id={app.client_id}", headers=old).status_code == 401
+    assert client.post("/orgs", json={"name": "Escape"}, headers=old).status_code == 401
+    assert client.get("/auth/me", headers=old).status_code == 401
+    r = client.get("/oauth/authorize", headers=old, follow_redirects=False, params={
+        "client_id": app.client_id, "redirect_uri": "https://app.example.com/cb", "response_type": "code",
+        "code_challenge": "x" * 43, "code_challenge_method": "S256"})
+    assert r.status_code == 401
+
+
+async def test_an_access_token_from_after_the_end_still_works(client, test_db):
+    org, app = await _world(test_db)
+    u = await _user(test_db, org, "new-token@example.com", "owner")
+    _sessions_ended(u, -5)
+    await test_db.commit()
+    fresh = _hdr(u, org)
+    assert client.get("/auth/me", headers=fresh).status_code == 200
+    assert client.post(f"/auth/switch-org/{org.id}", headers=fresh).status_code == 200

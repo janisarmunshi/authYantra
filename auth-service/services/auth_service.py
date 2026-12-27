@@ -46,6 +46,7 @@ class AuthService:
             "user_id": payload.get("sub"),
             "org_id": payload.get("org_id"),
             "email": payload.get("email"),
+            "iat": payload.get("iat"),
         }
 
     @staticmethod

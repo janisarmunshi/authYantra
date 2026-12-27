@@ -390,6 +390,8 @@ class UserService:
             if not user:
                 return False, "User not found"
             user.password_hash = await UserService.ahash_password(new_password)
+            from services.token_issuance import sessions_end_now
+            user.sessions_ended_at = sessions_end_now()
             # whoever proved they own the account with a reset link can sign in straight away
             user.is_locked = False
             user.locked_until = None

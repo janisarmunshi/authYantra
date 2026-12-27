@@ -27,7 +27,7 @@ from services.email_service import send_password_reset_email, send_account_locke
 from services.mfa_service import MfaService
 from services.rate_limiter import limiter
 from services.tenant_service import TenantService
-from services.token_issuance import assert_user_may_get_tokens, issue_app_tokens
+from services.token_issuance import assert_session_still_open, assert_user_may_get_tokens, issue_app_tokens, sessions_end_now
 from services.token_service import TokenService
 from services.user_service import UserService
 from services.webhook_service import WebhookService
@@ -472,6 +472,7 @@ async def switch_org(
         user = await UserService.get_user_by_id(db, user_id)
         if not user:
             raise HTTPException(status_code=401, detail="User not found")
+        assert_session_still_open(user, payload.get("iat"))
         tokens = await issue_app_tokens(db, app=app, user=user, org_id=org_id)
         await db.commit()
         return tokens
@@ -489,6 +490,7 @@ async def switch_org(
     user = await UserService.get_user_by_id(db, user_id)
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    assert_session_still_open(user, payload.get("iat"))
 
     access_token, refresh_token = await _issue_tokens(db, user, org_id)
     return TokenResponse(
@@ -749,6 +751,10 @@ async def logout_all(
         raise HTTPException(status_code=401, detail="Invalid or expired access token")
 
     user_id = UUID(payload["sub"])
+    await UserService.lock_user(db, user_id)  # same order as a refresh: user first, then its tokens
+    me = await UserService.get_user_by_id(db, user_id)
+    if me is not None:
+        me.sessions_ended_at = sessions_end_now()
     tokens_result = await db.execute(
         select(RefreshToken).where(
             RefreshToken.user_id == user_id,
@@ -786,6 +792,7 @@ async def get_current_user(
     user = await UserService.get_user_by_id(db, UUID(payload.get("sub")))
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    assert_session_still_open(user, payload.get("iat"))
     return user
 
 

@@ -123,6 +123,9 @@ class User(Base):
     last_login_at = Column(DateTime, nullable=True)
     # account deletion requested: closed now, erased after a grace period unless cancelled by email link
     deletion_requested_at = Column(DateTime, nullable=True)
+    # a password change or "sign out everywhere" ended every session at this time (UTC, whole seconds);
+    # access tokens issued before it cannot start a new session
+    sessions_ended_at = Column(DateTime, nullable=True)
     deletion_token_hash = Column(String(64), nullable=True, unique=True)
     mfa_enabled = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

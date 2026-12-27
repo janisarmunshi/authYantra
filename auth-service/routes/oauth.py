@@ -34,7 +34,7 @@ from database import get_db_session
 from models import OAuth2AuthCode, RegisteredApp, RefreshToken, User, UserOrganization
 from services.auth_service import AuthService
 from services.tenant_service import TenantService
-from services.token_issuance import issue_app_tokens
+from services.token_issuance import assert_session_still_open, issue_app_tokens
 from services.token_service import TokenService
 from services.user_service import UserService
 
@@ -229,6 +229,7 @@ async def authorize(
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if not user or not user.is_active or user.is_blocked:
         raise HTTPException(status_code=401, detail="Invalid token")
+    assert_session_still_open(user, user_info.get("iat"))
 
     # prompt=login: the app wants proof the person just signed in (e.g. before showing a secret).
     # The console session presented here must be fresh, and its sign-in time travels in the token.

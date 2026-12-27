@@ -40,7 +40,7 @@ from services.crypto_service import encrypt_json, decrypt_json, encrypt, decrypt
 from services import invite_service
 from services.background import in_background as _in_background  # noqa: E402
 from services.tenant_service import TenantService
-from services.token_issuance import assert_user_may_get_tokens
+from services.token_issuance import assert_session_still_open, assert_user_may_get_tokens
 from services.token_service import TokenService
 from services.user_service import LAST_OWNER_ERROR, UserService
 from services.webhook_service import WebhookService
@@ -161,6 +161,7 @@ async def create_organization(
         select(User).where(User.id == UUID(user_info["user_id"]))
     )).scalar_one_or_none()
     assert_user_may_get_tokens(creator)
+    assert_session_still_open(creator, user_info.get("iat"))
 
     try:
         user_id = UUID(user_info["user_id"])

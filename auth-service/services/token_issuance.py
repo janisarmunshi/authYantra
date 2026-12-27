@@ -1,4 +1,5 @@
 """Token issuance for registered apps (audience = the app's client_id)."""
+import calendar
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Sequence
 from uuid import UUID
@@ -22,6 +23,23 @@ def assert_user_may_get_tokens(user: Optional[User]) -> None:
     """
     if user is None or not user.is_active or user.is_blocked:
         raise HTTPException(status_code=403, detail="Account is deactivated or blocked")
+
+
+def assert_session_still_open(user: Optional[User], issued_at) -> None:
+    """Refuse an access token issued before the user's sessions were ended (a password change or "sign
+    out everywhere"): it may live a few more minutes, but it can't start a new session or read the account.
+    Tokens from the same second still pass, so a sign-in right after a change is never refused."""
+    ended = getattr(user, "sessions_ended_at", None)
+    if ended is None:
+        return
+    iat = int(issued_at.timestamp()) if hasattr(issued_at, "timestamp") else int(issued_at or 0)
+    if iat < calendar.timegm(ended.utctimetuple()):
+        raise HTTPException(status_code=401, detail="Sign in again")
+
+
+def sessions_end_now() -> datetime:
+    """The value to store in ``users.sessions_ended_at`` when every session ends."""
+    return datetime.utcnow().replace(microsecond=0)
 
 
 async def issue_app_tokens(
