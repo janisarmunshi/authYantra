@@ -249,7 +249,6 @@ function MfaSection() {
 export function ProfilePage() {
   const { user: authUser, logout } = useAuth()
   const navigate = useNavigate()
-  const [pwSuccess, setPwSuccess] = useState(false)
   const [pwError, setPwError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -267,10 +266,10 @@ export function ProfilePage() {
     mutationFn: (data: PasswordForm) =>
       authApi.changePassword({ old_password: data.current_password, new_password: data.new_password }),
     onSuccess: () => {
+      // a new password ends every session, this one too: sign in again with it
       reset()
-      setPwSuccess(true)
-      setPwError(null)
-      setTimeout(() => setPwSuccess(false), 4000)
+      logout()
+      navigate('/login?changed=1')
     },
     onError: (err: unknown) => {
       const e = err as { response?: { data?: { detail?: string } } }
@@ -337,11 +336,6 @@ export function ProfilePage() {
         {pwError && (
           <div className="flex items-start gap-2 p-3 mb-4 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm">
             <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />{pwError}
-          </div>
-        )}
-        {pwSuccess && (
-          <div className="flex items-center gap-2 p-3 mb-4 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-700 text-sm">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />Password changed successfully.
           </div>
         )}
 

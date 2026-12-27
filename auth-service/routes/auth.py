@@ -933,10 +933,15 @@ async def change_password(
         raise HTTPException(status_code=400, detail="Cannot change password for SSO users")
     if not await UserService.averify_password(password_data.old_password, user.password_hash):
         raise HTTPException(status_code=401, detail="Incorrect current password")
+    targets = await WebhookService.resolve_user_targets(db, user.id)
     success, error = await UserService.update_password(db, user.id, password_data.new_password)
     if not success:
         raise HTTPException(status_code=400, detail=error or "Failed to update password")
-    return {"message": "Password changed successfully"}
+    await AuditService.log(db, "user.password_changed", user_id=user.id)
+    await db.commit()
+    # apps refuse the person's current tokens now, so a stolen session ends with the old password
+    WebhookService.dispatch_app_event(targets, "user.sessions_revoked", {"user_id": str(user.id)})
+    return {"message": "Password changed. Sign in again with your new password on every device."}
 
 
 # ---------------------------------------------------------------------------
@@ -1019,10 +1024,13 @@ async def reset_password(
     if not db_token or db_token.expires_at < datetime.utcnow():
         raise HTTPException(status_code=400, detail="This reset link is invalid or has expired.")
     db_token.is_used = True
+    targets = await WebhookService.resolve_user_targets(db, db_token.user_id)
     success, error = await UserService.update_password(db, db_token.user_id, body.new_password)
     if not success:
         raise HTTPException(status_code=400, detail=error or "Failed to reset password.")
+    await AuditService.log(db, "user.password_reset", user_id=db_token.user_id)
     await db.commit()
+    WebhookService.dispatch_app_event(targets, "user.sessions_revoked", {"user_id": str(db_token.user_id)})
     return {"message": "Password reset successfully. You can now log in with your new password."}
 
 

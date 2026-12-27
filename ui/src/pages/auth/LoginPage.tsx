@@ -69,7 +69,9 @@ export function LoginPage() {
   const [mfaError, setMfaError] = useState<string | null>(null)
   const [mfaLoading, setMfaLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState<string | null>(null)
+  const [success, setSuccess] = useState<string | null>(
+    searchParams.get('changed') === '1' ? 'Password changed. Sign in with your new password.' : null,
+  )
   const [inviteExpired, setInviteExpired] = useState(false)
   const [selectingOrg, setSelectingOrg] = useState(false)
   const [pendingOrgs, setPendingOrgsLocal] = useState<OrgSummary[] | null>(null)

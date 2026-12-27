@@ -1,11 +1,12 @@
 import asyncio
+import logging
 from passlib.context import CryptContext
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from uuid import UUID
-from models import User, Organization, UserOrganization
+from models import RefreshToken, User, Organization, UserOrganization
 from typing import Optional, Tuple, List
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -366,8 +367,14 @@ class UserService:
             if not user:
                 return False, "User not found"
             user.password_hash = await UserService.ahash_password(new_password)
+            # a new password ends every session (console and apps): whoever had the old one is signed out
+            live = (await db.execute(select(RefreshToken).where(
+                RefreshToken.user_id == user_id, RefreshToken.is_revoked == False))).scalars().all()  # noqa: E712
+            for token in live:
+                token.is_revoked = True
             await db.commit()
             return True, None
-        except Exception as e:
+        except Exception:
             await db.rollback()
-            return False, f"Error updating password: {str(e)}"
+            logging.getLogger(__name__).exception("password update failed")
+            return False, "The password could not be changed. Try again."
