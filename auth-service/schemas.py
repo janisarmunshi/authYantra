@@ -131,6 +131,9 @@ def _validate_password_strength(v: str) -> str:
     """Enforce minimum password complexity rules."""
     if len(v) < 8:
         raise ValueError("Password must be at least 8 characters")
+    if len(v.encode("utf-8")) > 72:
+        # bcrypt reads only the first 72 bytes; a longer password would be cut without telling anyone
+        raise ValueError("Password must be at most 72 bytes (72 plain letters; fewer with accents or symbols)")
     if not any(c.isupper() for c in v):
         raise ValueError("Password must contain at least one uppercase letter")
     if not any(c.isdigit() for c in v):

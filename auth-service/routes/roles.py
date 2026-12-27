@@ -1,4 +1,5 @@
 """Endpoint and role management routes"""
+import logging
 
 from fastapi import APIRouter, HTTPException, Depends, Header
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -127,7 +128,8 @@ async def register_endpoint(
 
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error registering endpoint: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not register endpoint. Try again.")
 
 
 @router.get("/endpoints/{org_id}")
@@ -182,7 +184,8 @@ async def list_registered_endpoints(
         ]
 
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Error fetching endpoints: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not load endpoints. Try again.")
 
 
 # ==================== ROLE MANAGEMENT ====================
@@ -281,7 +284,8 @@ async def create_role(
         raise
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error creating role: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not create role. Try again.")
 
 
 @router.patch("/roles/{org_id}/{role_id}", response_model=RoleResponse)
@@ -355,7 +359,8 @@ async def update_role(
         raise
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error updating role: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not update role. Try again.")
 
 
 @router.delete("/roles/{org_id}/{role_id}")
@@ -416,7 +421,8 @@ async def delete_role(
         raise
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error deleting role: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not delete role. Try again.")
 
 
 @router.get("/roles/{org_id}")
@@ -553,7 +559,8 @@ async def assign_role_to_user(
         raise
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error assigning role: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not assign role. Try again.")
 
 
 @router.delete("/users/{user_id}/roles/{org_id}/{role_id}")
@@ -630,7 +637,8 @@ async def remove_role_from_user(
         raise
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error removing role: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not remove role. Try again.")
 
 
 @router.get("/users/{org_id}")
@@ -780,4 +788,5 @@ async def list_user_roles(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Error fetching user roles: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not load user roles. Try again.")

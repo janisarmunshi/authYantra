@@ -84,7 +84,8 @@ class UserService:
             return None, "Email already registered"
         except Exception as e:
             await db.rollback()
-            return None, f"Error registering user: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return None, "Could not create the account. Try again."
 
     @staticmethod
     async def authenticate_user(
@@ -109,7 +110,8 @@ class UserService:
             return user, None
         except Exception as e:
             await db.rollback()
-            return None, f"Error authenticating user: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return None, "Could not sign in. Try again."
 
     @staticmethod
     async def get_user_memberships(db: AsyncSession, user_id: UUID) -> List[UserOrganization]:
@@ -173,7 +175,8 @@ class UserService:
             return membership, None
         except Exception as e:
             await db.rollback()
-            return None, f"Error adding user to org: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return None, "Could not add user to org. Try again."
 
     @staticmethod
     async def set_default_org(db: AsyncSession, user_id: UUID, org_id: UUID) -> Tuple[bool, Optional[str]]:
@@ -210,7 +213,8 @@ class UserService:
             return True, None
         except Exception as e:
             await db.rollback()
-            return False, f"Error setting default org: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return False, "Could not set default org. Try again."
 
     @staticmethod
     async def is_last_active_owner(db: AsyncSession, membership: UserOrganization) -> bool:
@@ -318,7 +322,8 @@ class UserService:
             return True, None
         except Exception as e:
             await db.rollback()
-            return False, f"Error removing user from org: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return False, "Could not remove user from org. Try again."
 
     @staticmethod
     async def get_user_by_id(

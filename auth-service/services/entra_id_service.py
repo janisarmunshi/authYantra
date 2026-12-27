@@ -1,3 +1,4 @@
+import logging
 import secrets
 import hashlib
 import base64
@@ -98,7 +99,8 @@ class EntraIDService:
 
         except Exception as e:
             await db.rollback()
-            return None, None, f"Error generating authorization URL: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return None, None, "Could not generate authorization URL. Try again."
 
     @staticmethod
     async def exchange_code(
@@ -186,7 +188,8 @@ class EntraIDService:
 
         except Exception as e:
             await db.rollback()
-            return None, f"Error exchanging code: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return None, "Could not exchange code. Try again."
 
     @staticmethod
     async def _get_user_info(access_token: str) -> Optional[Dict[str, Any]]:
@@ -270,7 +273,8 @@ class EntraIDService:
 
         except Exception as e:
             await db.rollback()
-            return None, f"Error creating/retrieving user: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return None, "Could not create user. Try again."
 
     @staticmethod
     async def create_tokens_for_entra_user(
@@ -310,7 +314,8 @@ class EntraIDService:
 
         except Exception as e:
             await db.rollback()
-            return None, None, f"Error creating tokens: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return None, None, "Could not create tokens. Try again."
 
     @staticmethod
     async def link_entra_id(
@@ -350,7 +355,8 @@ class EntraIDService:
 
         except Exception as e:
             await db.rollback()
-            return False, f"Error linking account: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return False, "Could not link account. Try again."
 
     @staticmethod
     async def unlink_entra_id(
@@ -380,4 +386,5 @@ class EntraIDService:
 
         except Exception as e:
             await db.rollback()
-            return False, f"Error unlinking account: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return False, "Could not unlink account. Try again."

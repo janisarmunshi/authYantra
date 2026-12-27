@@ -196,7 +196,8 @@ async def create_organization(
         raise
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error creating organization: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not create organization. Try again.")
 
 
 @router.get("/orgs/{org_id}")
@@ -306,7 +307,8 @@ async def update_entra_id(
         return _org_dict(org)
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error updating Entra ID config: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not update Entra ID config. Try again.")
 
 
 @router.delete("/orgs/{org_id}")
@@ -333,7 +335,8 @@ async def delete_organization(
         return {"message": "Organization deleted"}
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error deleting organization: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not delete organization. Try again.")
 
 
 # ===========================================================================
@@ -749,7 +752,8 @@ async def create_app(
         return _app_dict(app)
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error creating app: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not create app. Try again.")
 
 
 @router.get("/orgs/{org_id}/apps")
@@ -946,7 +950,8 @@ async def create_sso_provider(
         return _sso_response(sso)
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=400, detail=f"Error creating SSO provider: {str(e)}")
+        logging.getLogger(__name__).exception("request failed")
+        raise HTTPException(status_code=400, detail="Could not create SSO provider. Try again.")
 
 
 @router.patch("/orgs/{org_id}/apps/{app_id}/sso/{sso_id}", response_model=ApplicationSSOProviderResponse)

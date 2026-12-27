@@ -101,7 +101,8 @@ class AuthService:
             return True, None
 
         except Exception as e:
-            return False, f"Authorization check failed: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return False, "Authorization check failed"
 
     @staticmethod
     async def is_super_user(
@@ -218,4 +219,5 @@ class AuthService:
             return False, "Access denied: You are not a member of this organization"
 
         except Exception as e:
-            return False, f"Authorization check failed: {str(e)}"
+            logging.getLogger(__name__).exception("request failed")
+            return False, "Authorization check failed"

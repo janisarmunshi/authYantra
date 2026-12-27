@@ -219,3 +219,51 @@ async def test_sso_only_account_gets_the_ordinary_sign_in_error(client, test_db)
     nobody = client.post("/auth/login", json={"email": "nobody@example.com", "password": "anything-at-all"})
     assert r.status_code == nobody.status_code == 401
     assert r.json() == nobody.json() == {"detail": "Invalid email or password"}
+
+
+# --- Task 5: no internal error text, no silent 72-byte cut ------------------------------------------------
+
+async def test_errors_do_not_echo_internal_text(client, test_db, monkeypatch):
+    from services.user_service import UserService
+
+    async def broken(password):
+        raise RuntimeError("connection to server at 10.0.0.5 failed: internal-detail-xyz")
+
+    monkeypatch.setattr(UserService, "ahash_password", staticmethod(broken))
+    r = client.post("/auth/register", json={"email": "err@example.com", "password": "Good-Pass-123"})
+    assert r.status_code >= 400
+    assert "internal-detail-xyz" not in r.text and "10.0.0.5" not in r.text
+
+
+def test_no_route_or_service_puts_exception_text_in_a_message():
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    leaks = []
+    for path in [*root.glob("routes/*.py"), *root.glob("services/*.py")]:
+        if path.name == "webhook_service.py":  # delivery errors about the org's own endpoint, shown to its admin
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r"\{str\((e|exc)\)\}", line):
+                leaks.append(f"{path.name}:{n}")
+    assert leaks == []
+
+
+LONG = "Aa1!" + "x" * 69  # 73 bytes: bcrypt would silently ignore the end
+LONG_ACCENTED = "Aa1!" + "é" * 35  # 39 characters but 74 bytes
+
+
+async def test_passwords_longer_than_72_bytes_are_refused(client, test_db):
+    org, _ = await _world(test_db)
+    u = await _user(test_db, org, "long@example.com", "owner")
+    for pw in (LONG, LONG_ACCENTED):
+        r = client.post("/auth/register", json={"email": "new@example.com", "password": pw})
+        assert r.status_code == 422 and "72" in r.text
+        r = client.post("/auth/change-password", headers=_hdr(u, org), json={"old_password": PASSWORD, "new_password": pw})
+        assert r.status_code == 422 and "72" in r.text
+        r = client.post("/auth/reset-password", json={"token": "t", "new_password": pw})
+        assert r.status_code == 422 and "72" in r.text
+    ok = "Aa1!" + "x" * 68  # exactly 72 bytes is fine
+    r = client.post("/auth/change-password", headers=_hdr(u, org), json={"old_password": PASSWORD, "new_password": ok})
+    assert r.status_code == 200, r.text
