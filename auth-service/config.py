@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "authYantra"
     APP_VERSION: str = "1.0.0"
     DEBUG: bool = False
-    ENV: str = "development"
+    ENV: str = "production"  # a missing settings file must not mean a relaxed developer setup
 
     @field_validator("DEBUG", mode="before")
     @classmethod
@@ -45,7 +45,7 @@ class Settings(BaseSettings):
 
     # ── JWT ────────────────────────────────────────────────────────────────────
     # Legacy symmetric key — used when JWT_PRIVATE_KEY_B64 is not set (HS256 mode)
-    JWT_SECRET_KEY: str = "change-me-in-production-must-be-at-least-32-chars"
+    JWT_SECRET_KEY: str = "change-me-in-production-must-be-at-least-32-chars"  # refused in production
     JWT_ALGORITHM: str = "HS256"   # overridden automatically to RS256 when keys are set
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
@@ -162,3 +162,18 @@ class Settings(BaseSettings):
 @lru_cache()
 def get_settings() -> Settings:
     return Settings()
+
+
+_BUILT_IN_JWT_SECRET = "change-me-in-production-must-be-at-least-32-chars"
+_BUILT_IN_ENCRYPTION_KEY = "change-me-in-production-32-chars-key"
+
+
+def check_production_secrets(settings: Settings) -> None:
+    """Refuse to start outside development with the keys written in this file: anyone could read them
+    and sign tokens or decrypt two-step secrets."""
+    if settings.ENV.strip().lower() in {"development", "dev", "test"}:
+        return
+    if settings.ENCRYPTION_KEY == _BUILT_IN_ENCRYPTION_KEY:
+        raise RuntimeError("ENCRYPTION_KEY is the built-in value; set your own in .env before starting")
+    if not settings.JWT_PRIVATE_KEY_B64 and settings.JWT_SECRET_KEY == _BUILT_IN_JWT_SECRET:
+        raise RuntimeError("JWT signing key is the built-in value; set JWT_PRIVATE_KEY_B64 (or JWT_SECRET_KEY) in .env")

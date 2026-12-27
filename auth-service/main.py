@@ -10,7 +10,7 @@ from slowapi.errors import RateLimitExceeded
 import asyncio
 import logging
 
-from config import get_settings
+from config import check_production_secrets, get_settings
 from middleware import (
     TenantIsolationMiddleware,
     ErrorHandlerMiddleware,
@@ -25,6 +25,7 @@ from database import async_engine
 from models import Base
 
 settings = get_settings()
+check_production_secrets(settings)  # also at import: a worker must not serve one request with them
 
 # Switch to structured JSON logging immediately at import time
 configure_json_logging(debug=settings.DEBUG)
@@ -105,6 +106,7 @@ async def _purge_deleted_accounts_hourly():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting authYantra IAM Service")
+    check_production_secrets(settings)
     async with async_engine.begin() as conn:
         # Create all tables declared in models (new tables only; existing ones are no-ops)
         await conn.run_sync(Base.metadata.create_all)

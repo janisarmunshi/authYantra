@@ -184,3 +184,38 @@ async def test_the_right_code_signs_in_and_clears_the_count(client, test_db, mfa
 
 def test_the_code_challenge_is_rate_limited():
     assert "routes.auth.mfa_challenge" in limiter._route_limits
+
+
+# --- Task 4: safe defaults and no "account exists" hint at sign-in ----------------------------------------
+
+def _settings(**values):
+    from config import Settings
+
+    return Settings(_env_file=None, **values)
+
+
+def test_production_refuses_built_in_keys():
+    from config import check_production_secrets
+
+    strong = {"ENCRYPTION_KEY": "k" * 44, "JWT_SECRET_KEY": "s" * 48}
+    with pytest.raises(RuntimeError, match="ENCRYPTION_KEY"):
+        check_production_secrets(_settings(ENV="production", JWT_SECRET_KEY="s" * 48))
+    with pytest.raises(RuntimeError, match="JWT"):
+        check_production_secrets(_settings(ENV="production", ENCRYPTION_KEY="k" * 44))
+    check_production_secrets(_settings(ENV="production", **strong))  # its own keys: starts
+    check_production_secrets(_settings(ENV="development"))  # a developer's machine: starts
+
+
+def test_a_missing_settings_file_means_production():
+    assert _settings().ENV == "production"
+
+
+async def test_sso_only_account_gets_the_ordinary_sign_in_error(client, test_db):
+    org, _ = await _world(test_db)
+    u = await _user(test_db, org, "sso@example.com", "owner")
+    u.password_hash = None
+    await test_db.commit()
+    r = client.post("/auth/login", json={"email": "sso@example.com", "password": "anything-at-all"})
+    nobody = client.post("/auth/login", json={"email": "nobody@example.com", "password": "anything-at-all"})
+    assert r.status_code == nobody.status_code == 401
+    assert r.json() == nobody.json() == {"detail": "Invalid email or password"}
