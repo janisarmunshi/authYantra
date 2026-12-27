@@ -1,0 +1,8 @@
+# local Python environments (SETUP-GUIDE.md creates envAuth/ on each machine)
+envAuth/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+# scratch files left by tools
+tmpclaude-*
