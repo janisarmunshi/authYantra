@@ -5,7 +5,7 @@ import sys
 from uuid import uuid4
 
 import pytest
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -42,7 +42,7 @@ async def client(test_db):
 
     app.dependency_overrides[get_db_session] = override_get_db
     limiter.enabled = False
-    return AsyncClient(app=app, base_url="http://test")
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 async def register_and_login(client: AsyncClient, email: str):

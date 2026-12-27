@@ -5,7 +5,7 @@ Tests core endpoints and workflows
 
 import pytest
 from uuid import uuid4
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.pool import StaticPool
 import sys
@@ -70,7 +70,7 @@ async def client(test_db):
 
     app.dependency_overrides[get_db_session] = override_get_db
     limiter.enabled = False
-    return AsyncClient(app=app, base_url="http://test")
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 # ============== ENDPOINT TESTS ==============
