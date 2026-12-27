@@ -164,6 +164,36 @@ async def register(
 # Login
 # ---------------------------------------------------------------------------
 
+def _locked(user: User) -> Optional[HTTPException]:
+    """The answer for an account under a lockout, the same whatever password or code was sent (so a
+    locked account gives nothing away). An expired lock is lifted here and the count starts again."""
+    if not user.is_locked:
+        return None
+    now = datetime.utcnow()
+    if user.locked_until and user.locked_until > now:
+        wait = int((user.locked_until - now).total_seconds() // 60) + 1
+        return HTTPException(status_code=423, detail=f"Account locked. Try again in {wait} minute(s).")
+    user.is_locked = False
+    user.locked_until = None
+    user.failed_login_attempts = 0
+    return None
+
+
+async def _count_failure(db: AsyncSession, user: User, reason: str, ip, ua) -> None:
+    """A wrong password or two-step code: counts toward the lockout; the email goes once, when it starts."""
+    user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+    if user.failed_login_attempts >= MAX_FAILED_ATTEMPTS and not user.is_locked:
+        user.is_locked = True
+        user.locked_until = datetime.utcnow() + timedelta(minutes=LOCKOUT_MINUTES)
+        import asyncio as _asyncio
+        _asyncio.create_task(send_account_locked_email(user.email, LOCKOUT_MINUTES))
+    await AuditService.log(
+        db, "user.login", status="failure", user_id=user.id, ip_address=ip, user_agent=ua,
+        details={"reason": reason},
+    )
+    await db.commit()
+
+
 @router.post("/login", response_model=LoginResponse)
 @limiter.limit("5/minute")
 async def login(
@@ -178,31 +208,23 @@ async def login(
     ip = request.client.host if request.client else None
     ua = request.headers.get("User-Agent")
 
+    found = (await db.execute(
+        select(User).where(User.email == str(credentials.email).lower())
+    )).scalar_one_or_none()
+    if found:
+        # a locked account is refused before the password is looked at: right or wrong, the same answer
+        refusal = _locked(found)
+        if refusal:
+            raise refusal
+
     user, error = await UserService.authenticate_user(
         db=db, email=str(credentials.email), password=credentials.password
     )
 
     if error or not user:
-        locked_result = await db.execute(
-            select(User).where(User.email == str(credentials.email).lower())
-        )
-        found = locked_result.scalar_one_or_none()
         if found:
-            found.failed_login_attempts = (found.failed_login_attempts or 0) + 1
-            if found.failed_login_attempts >= MAX_FAILED_ATTEMPTS:
-                found.is_locked = True
-                found.locked_until = datetime.utcnow() + timedelta(minutes=LOCKOUT_MINUTES)
-                import asyncio as _asyncio
-                _asyncio.create_task(
-                    send_account_locked_email(found.email, LOCKOUT_MINUTES)
-                )
-            await AuditService.log(
-                db, "user.login", status="failure",
-                user_id=found.id, ip_address=ip, user_agent=ua,
-                details={"reason": error},
-            )
-            await db.commit()
-        raise HTTPException(status_code=401, detail=error or "Invalid credentials")
+            await _count_failure(db, found, error or "invalid_credentials", ip, ua)
+        raise HTTPException(status_code=401, detail="Invalid email or password")
 
     # Check account active
     if not user.is_active:
@@ -216,18 +238,6 @@ async def login(
             detail += f" Reason: {reason}"
         raise HTTPException(status_code=403, detail=detail)
 
-    # Check lockout
-    if user.is_locked:
-        if user.locked_until and user.locked_until > datetime.utcnow():
-            wait = int((user.locked_until - datetime.utcnow()).total_seconds() // 60) + 1
-            raise HTTPException(
-                status_code=423,
-                detail=f"Account locked. Try again in {wait} minute(s).",
-            )
-        user.is_locked = False
-        user.locked_until = None
-
-    user.failed_login_attempts = 0
     user.last_login_at = datetime.utcnow()
 
     # Only show active memberships
@@ -267,13 +277,12 @@ async def login(
             )
         mfa_ok = await MfaService.verify_totp_code(db, user.id, credentials.mfa_code)
         if not mfa_ok:
-            await AuditService.log(
-                db, "user.login", status="failure", user_id=user.id,
-                ip_address=ip, user_agent=ua, details={"reason": "invalid_mfa_code"},
-            )
-            await db.commit()
+            await _count_failure(db, user, "invalid_mfa_code", ip, ua)
             raise HTTPException(status_code=401, detail="Invalid MFA code")
 
+    # the count is cleared only when the whole sign-in succeeds: a right password alone does not reset
+    # the guesses at a two-step code
+    user.failed_login_attempts = 0
     access_token, refresh_token = await _issue_tokens(db, user, active_org_id)
 
     await AuditService.log(
@@ -297,6 +306,7 @@ async def login(
 # ---------------------------------------------------------------------------
 
 @router.post("/mfa-challenge", response_model=LoginResponse)
+@limiter.limit("5/minute")
 async def mfa_challenge(
     request: Request,
     mfa_token: str,
@@ -314,20 +324,19 @@ async def mfa_challenge(
     org_id_raw = payload.get("org_id")
     org_id = UUID(org_id_raw) if org_id_raw else None
 
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid or expired MFA token")
+    refusal = _locked(user)
+    if refusal:
+        raise refusal
+
     mfa_ok = await MfaService.verify_totp_code(db, user_id, code)
     if not mfa_ok:
-        await AuditService.log(
-            db, "user.login", status="failure", user_id=user_id,
-            ip_address=ip, user_agent=ua, details={"reason": "invalid_mfa_code"},
-        )
-        await db.commit()
+        await _count_failure(db, user, "invalid_mfa_code", ip, ua)
         raise HTTPException(status_code=401, detail="Invalid MFA code")
 
-    user_result = await db.execute(select(User).where(User.id == user_id))
-    user = user_result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
+    user.failed_login_attempts = 0
     access_token, refresh_token = await _issue_tokens(db, user, org_id)
     await AuditService.log(db, "user.login", user_id=user_id, org_id=org_id, ip_address=ip)
     await db.commit()

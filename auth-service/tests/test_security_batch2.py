@@ -83,3 +83,104 @@ async def test_password_reset_ends_every_session(client, test_db, events):
     assert await _live_tokens(test_db, u) == 0
     assert ("user.sessions_revoked", {"user_id": str(u.id)}) in events
     assert "user.password_reset" in await _actions(test_db, u)
+
+
+# --- Task 2: the lockout gives nothing away and sends one email -------------------------------------------
+
+@pytest.fixture
+def lock_emails(monkeypatch):
+    sent = []
+
+    async def fake(email, minutes):
+        sent.append(email)
+
+    monkeypatch.setattr(auth_routes, "send_account_locked_email", fake)
+    return sent
+
+
+def _login(client, email, password, **extra):
+    return client.post("/auth/login", json={"email": email, "password": password, **extra})
+
+
+async def test_locked_account_answers_the_same_to_any_password(client, test_db, lock_emails):
+    org, _ = await _world(test_db)
+    await _user(test_db, org, "lk@example.com", "owner")
+    for _ in range(auth_routes.MAX_FAILED_ATTEMPTS):
+        assert _login(client, "lk@example.com", "wrong-password").status_code == 401
+    right = _login(client, "lk@example.com", PASSWORD)
+    wrong = _login(client, "lk@example.com", "wrong-password")
+    assert right.status_code == wrong.status_code == 423
+    assert right.json() == wrong.json()
+
+
+async def test_lock_email_is_sent_once_per_lock(client, test_db, lock_emails):
+    org, _ = await _world(test_db)
+    await _user(test_db, org, "once@example.com", "owner")
+    for _ in range(auth_routes.MAX_FAILED_ATTEMPTS + 4):
+        _login(client, "once@example.com", "wrong-password")
+    assert lock_emails == ["once@example.com"]
+
+
+async def test_lock_expires_and_counting_restarts(client, test_db, lock_emails):
+    org, _ = await _world(test_db)
+    u = await _user(test_db, org, "exp@example.com", "owner")
+    for _ in range(auth_routes.MAX_FAILED_ATTEMPTS):
+        _login(client, "exp@example.com", "wrong-password")
+    u.locked_until = datetime.utcnow() - timedelta(seconds=1)
+    await test_db.commit()
+    assert _login(client, "exp@example.com", "wrong-password").status_code == 401  # a fresh count, not a new lock
+    assert _login(client, "exp@example.com", PASSWORD).status_code == 200
+    await test_db.refresh(u)
+    assert u.failed_login_attempts == 0 and not u.is_locked
+
+
+# --- Task 3: two-step codes can't be guessed -------------------------------------------------------------
+
+@pytest.fixture
+async def mfa_user(test_db, monkeypatch):
+    from services.mfa_service import MfaService
+
+    async def check(db, user_id, code):
+        return code == "246810"
+
+    monkeypatch.setattr(MfaService, "verify_totp_code", staticmethod(check))
+    org, _ = await _world(test_db)
+    u = await _user(test_db, org, "mfa@example.com", "owner")
+    u.mfa_enabled = True
+    await test_db.commit()
+    return u
+
+
+async def test_wrong_codes_lock_the_account_on_the_challenge_path(client, test_db, mfa_user, lock_emails):
+    for _ in range(auth_routes.MAX_FAILED_ATTEMPTS):
+        token = _login(client, "mfa@example.com", PASSWORD).json()["mfa_token"]  # a fresh challenge each time
+        r = client.post("/auth/mfa-challenge", params={"mfa_token": token, "code": "000000"})
+        assert r.status_code == 401
+    token_attempt = _login(client, "mfa@example.com", PASSWORD)
+    assert token_attempt.status_code == 423
+    assert lock_emails == ["mfa@example.com"]
+
+
+async def test_a_challenge_is_refused_once_locked_even_with_the_right_code(client, test_db, mfa_user, lock_emails):
+    token = _login(client, "mfa@example.com", PASSWORD).json()["mfa_token"]
+    for _ in range(auth_routes.MAX_FAILED_ATTEMPTS):
+        client.post("/auth/mfa-challenge", params={"mfa_token": token, "code": "000000"})
+    r = client.post("/auth/mfa-challenge", params={"mfa_token": token, "code": "246810"})
+    assert r.status_code == 423
+
+
+async def test_wrong_codes_count_on_the_login_path(client, test_db, mfa_user, lock_emails):
+    for _ in range(auth_routes.MAX_FAILED_ATTEMPTS):
+        assert _login(client, "mfa@example.com", PASSWORD, mfa_code="000000").status_code == 401
+    assert _login(client, "mfa@example.com", PASSWORD, mfa_code="246810").status_code == 423
+
+
+async def test_the_right_code_signs_in_and_clears_the_count(client, test_db, mfa_user, lock_emails):
+    _login(client, "mfa@example.com", PASSWORD, mfa_code="000000")
+    assert _login(client, "mfa@example.com", PASSWORD, mfa_code="246810").status_code == 200
+    await test_db.refresh(mfa_user)
+    assert mfa_user.failed_login_attempts == 0
+
+
+def test_the_code_challenge_is_rate_limited():
+    assert "routes.auth.mfa_challenge" in limiter._route_limits
