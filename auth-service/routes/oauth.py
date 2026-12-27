@@ -413,6 +413,15 @@ async def token(
             )
         if rt.app_id != app.id:
             raise HTTPException(status_code=400, detail="refresh token was not issued to this client")
+        # take the user's lock, then read the token again: a password change that finished meanwhile has
+        # revoked it
+        await UserService.lock_user(db, rt.user_id)
+        rt = (await db.execute(
+            select(RefreshToken).where(RefreshToken.id == rt.id, RefreshToken.is_revoked == False)  # noqa: E712
+            .with_for_update().execution_options(populate_existing=True)
+        )).scalar_one_or_none()
+        if rt is None:
+            raise HTTPException(status_code=400, detail="Invalid or expired refresh token")
 
         payload = TokenService.verify_refresh_token(refresh_token)
         if not payload:

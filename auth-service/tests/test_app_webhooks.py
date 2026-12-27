@@ -114,7 +114,7 @@ async def test_deactivation_fires_member_removed(client, world, captured):
     assert captured == [("member.removed", HOOK_URL, {"org_id": str(org_a.id), "user_id": str(member.id)})]
 
 
-async def test_user_blocked_fires_once_per_linked_org(client, test_db, world, captured, monkeypatch):
+async def test_user_blocked_fires_once_per_app(client, test_db, world, captured, monkeypatch):
     # blocking reaches the whole account, so the platform super user does it
     from config import get_settings
     from tests.test_app_role_catalog import _make_super_user
@@ -127,7 +127,7 @@ async def test_user_blocked_fires_once_per_linked_org(client, test_db, world, ca
     r = client.post(f"/orgs/{org_a.id}/users/{member.id}/block", json={"reason": "abuse"},
                     headers=_hdrs(su, home))
     assert r.status_code == 200, r.text
-    assert captured == [("user.blocked", HOOK_URL, {"user_id": str(member.id)})] * 2
+    assert captured == [("user.blocked", HOOK_URL, {"user_id": str(member.id)})]  # each app once, not per org
 
 
 async def test_org_deleted_fires(client, world, captured):
@@ -141,11 +141,11 @@ async def test_account_delete_and_deactivate_fire_user_deleted(client, world, ca
     _, _, member, org_a, *_ = world
     r = client.patch("/auth/me/deactivate", headers=_hdrs(member, org_a))
     assert r.status_code == 200, r.text
-    assert captured == [("user.deleted", HOOK_URL, {"user_id": str(member.id)})] * 2
+    assert captured == [("user.deleted", HOOK_URL, {"user_id": str(member.id)})]  # each app once
     captured.clear()
     r = client.delete("/auth/me", headers=_hdrs(member, org_a))
     assert r.status_code == 200, r.text
-    assert captured == [("user.deleted", HOOK_URL, {"user_id": str(member.id)})] * 2
+    assert captured == [("user.deleted", HOOK_URL, {"user_id": str(member.id)})]  # each app once
 
 
 async def test_failed_change_does_not_fire(client, world, captured):

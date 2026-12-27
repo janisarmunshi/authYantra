@@ -631,6 +631,8 @@ async def refresh_token(
     org_id_raw = payload.get("org_id")
     org_id = UUID(org_id_raw) if org_id_raw else None
 
+    # taken before the token is read: a password change holding it finishes ending every session first
+    await UserService.lock_user(db, user_id)
     user = await UserService.get_user_by_id(db, user_id)
     if not user or not user.is_active or user.is_blocked:
         raise HTTPException(status_code=401, detail="User not found, deactivated or blocked")

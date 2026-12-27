@@ -315,3 +315,92 @@ async def test_a_password_reset_lifts_the_lock(client, test_db, lock_emails, eve
     await test_db.commit()
     assert client.post("/auth/reset-password", json={"token": raw, "new_password": "Brand-New-Pass99"}).status_code == 200
     assert _login(client, "rl@example.com", "Brand-New-Pass99").status_code == 200
+
+
+# --- deferred round: refresh racing a password change, sign-in timing, one notice per app -----------------
+
+def _password_change_lands_while_refresh_waits(monkeypatch, db):
+    """Stand in for a password change that commits while a refresh waits for the user's lock."""
+    from sqlalchemy import update
+    from services.user_service import UserService
+
+    real = UserService.lock_user
+
+    async def lock_then_revoked(session, user_id):
+        await db.execute(update(RefreshToken).where(RefreshToken.user_id == user_id)
+                         .values(is_revoked=True).execution_options(synchronize_session=False))
+        await db.commit()
+        return await real(session, user_id)
+
+    monkeypatch.setattr(UserService, "lock_user", staticmethod(lock_then_revoked))
+
+
+async def test_a_console_refresh_that_waited_for_a_password_change_is_refused(client, test_db, monkeypatch):
+    org, app = await _world(test_db)
+    u = await _user(test_db, org, "race1@example.com", "owner")
+    console, _ = await _sessions(test_db, u, app)
+    _password_change_lands_while_refresh_waits(monkeypatch, test_db)
+    assert client.post("/auth/token/refresh", json={"refresh_token": console}).status_code == 401
+    assert await _live_tokens(test_db, u) == 0
+
+
+async def test_an_app_refresh_that_waited_for_a_password_change_is_refused(client, test_db, monkeypatch):
+    from tests.test_app_role_catalog import _code_flow
+    org, app = await _world(test_db)
+    u = await _user(test_db, org, "race2@example.com", "owner")
+    r = await _code_flow(client, test_db, org, u, app)
+    assert r.status_code == 200, r.text
+    _password_change_lands_while_refresh_waits(monkeypatch, test_db)
+    r2 = client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": r.json()["refresh_token"],
+                                           "client_id": app.client_id})
+    assert r2.status_code == 400
+    assert await _live_tokens(test_db, u) == 0
+
+
+async def test_a_password_change_takes_the_users_lock(client, test_db, monkeypatch, events):
+    from services.user_service import UserService
+    org, app = await _world(test_db)
+    u = await _user(test_db, org, "race3@example.com", "owner")
+    locked = []
+    real = UserService.lock_user
+
+    async def spy(session, user_id):
+        locked.append(user_id)
+        return await real(session, user_id)
+
+    monkeypatch.setattr(UserService, "lock_user", staticmethod(spy))
+    r = client.post("/auth/change-password", headers=_hdr(u, org),
+                    json={"old_password": PASSWORD, "new_password": "Brand-New-Pass99"})
+    assert r.status_code == 200, r.text
+    assert locked == [u.id]
+
+
+async def test_an_unknown_email_costs_one_password_check_like_a_real_one(client, test_db, monkeypatch):
+    from services.user_service import UserService
+    checks = []
+    real = UserService.averify_password
+
+    async def counting(plain, hashed):
+        checks.append(1)
+        return await real(plain, hashed)
+
+    monkeypatch.setattr(UserService, "averify_password", staticmethod(counting))
+    assert _login(client, "nobody-at-all@example.com", "wrong-password").status_code == 401
+    assert len(checks) == 1
+
+
+async def test_each_app_hears_once_when_a_user_is_in_several_of_its_organisations(test_db, monkeypatch):
+    from models import Organization, UserOrganization
+    org, app = await _world(test_db)
+    u = await _user(test_db, org, "multi@example.com", "owner")
+    second = Organization(id=uuid4(), name="Second")
+    test_db.add(second)
+    await test_db.commit()
+    test_db.add(UserOrganization(user_id=u.id, org_id=second.id, is_active=True))
+    await test_db.commit()
+
+    async def same_app(db, org_id):
+        return [(app.id, "https://example.com/hook", "secret")]
+
+    monkeypatch.setattr(WebhookService, "resolve_app_targets", staticmethod(same_app))
+    assert await WebhookService.resolve_user_targets(test_db, u.id) == [(app.id, "https://example.com/hook", "secret")]

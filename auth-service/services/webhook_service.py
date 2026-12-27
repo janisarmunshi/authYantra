@@ -130,7 +130,8 @@ class WebhookService:
     async def resolve_user_targets(
         db: AsyncSession, user_id: UUID
     ) -> List[Tuple[UUID, str, str]]:
-        """Targets for every org the user is an active member of (one entry per org/app link)."""
+        """Targets for every org the user is an active member of, each app once (a user-level event is the
+        same for every org, so an app linked to several of them hears it once)."""
         result = await db.execute(
             select(UserOrganization.org_id).where(
                 UserOrganization.user_id == user_id,
@@ -140,7 +141,7 @@ class WebhookService:
         targets: List[Tuple[UUID, str, str]] = []
         for org_id in result.scalars().all():
             targets.extend(await WebhookService.resolve_app_targets(db, org_id))
-        return targets
+        return list(dict.fromkeys(targets))
 
     @staticmethod
     async def _post_with_retry(

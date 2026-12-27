@@ -36,6 +36,22 @@ class UserService:
     async def averify_password(plain_password: str, hashed_password: str) -> bool:
         return await asyncio.to_thread(pwd_context.verify, plain_password, hashed_password)
 
+    _stand_in_hash: Optional[str] = None
+
+    @staticmethod
+    async def acheck_against_nothing(plain_password: str) -> None:
+        """Spend the same time as a real password check when there is no account, so how long a sign-in
+        takes does not tell whether an email has an account."""
+        if UserService._stand_in_hash is None:
+            UserService._stand_in_hash = await UserService.ahash_password("no account has this password")
+        await UserService.averify_password(plain_password, UserService._stand_in_hash)
+
+    @staticmethod
+    async def lock_user(db: AsyncSession, user_id: UUID) -> None:
+        """Hold the user's row until this transaction ends. A token refresh and a password change both take
+        it first, so a refresh can never slip a new token in while a password change ends every session."""
+        await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+
     @staticmethod
     async def register_user(
         db: AsyncSession,
@@ -102,6 +118,7 @@ class UserService:
             result = await db.execute(query)
             user = result.scalar_one_or_none()
             if not user:
+                await UserService.acheck_against_nothing(password)
                 return None, "Invalid email or password"
             if not user.password_hash:
                 return None, "This account uses SSO authentication only"
@@ -367,6 +384,7 @@ class UserService:
         db: AsyncSession, user_id: UUID, new_password: str
     ) -> Tuple[bool, Optional[str]]:
         try:
+            await UserService.lock_user(db, user_id)
             result = await db.execute(select(User).where(User.id == user_id))
             user = result.scalar_one_or_none()
             if not user:

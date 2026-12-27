@@ -98,7 +98,7 @@ async def test_request_closes_now_and_link_keeps_the_account(client, test_db, wo
     tokens = (await test_db.execute(select(RefreshToken).where(RefreshToken.user_id == me.id))).scalars().all()
     assert all(t.is_revoked for t in tokens)
     # signed out of the apps now; nothing erased yet
-    assert captured == [("user.sessions_revoked", {"user_id": str(me.id)})] * 2
+    assert captured == [("user.sessions_revoked", {"user_id": str(me.id)})]  # each app once
     assert len(mails) == 1 and mails[0][0] == "me@example.com"
 
     assert client.post("/auth/deletion/cancel", json={"token": "wrong"}).status_code == 400

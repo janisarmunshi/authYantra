@@ -13,7 +13,13 @@ from services.user_service import UserService
 
 
 def assert_user_may_get_tokens(user: Optional[User]) -> None:
-    """Refuse token issuance to a missing, deactivated or admin-blocked user (R32)."""
+    """Refuse token issuance to a missing, deactivated or admin-blocked user (R32).
+
+    A lockout after wrong passwords (``is_locked``) is deliberately NOT checked here: it is a brake on
+    password and two-step-code guessing only, enforced on /auth/login and /auth/mfa-challenge. Refresh,
+    Microsoft (Entra) sign-in, switching organisation and accepting an invite keep working, so someone
+    typing wrong passwords for another person's email cannot sign them out everywhere (decided 2026-12-27).
+    """
     if user is None or not user.is_active or user.is_blocked:
         raise HTTPException(status_code=403, detail="Account is deactivated or blocked")
 
