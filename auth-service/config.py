@@ -175,5 +175,6 @@ def check_production_secrets(settings: Settings) -> None:
         return
     if settings.ENCRYPTION_KEY == _BUILT_IN_ENCRYPTION_KEY:
         raise RuntimeError("ENCRYPTION_KEY is the built-in value; set your own in .env before starting")
-    if not settings.JWT_PRIVATE_KEY_B64 and settings.JWT_SECRET_KEY == _BUILT_IN_JWT_SECRET:
-        raise RuntimeError("JWT signing key is the built-in value; set JWT_PRIVATE_KEY_B64 (or JWT_SECRET_KEY) in .env")
+    # also with RS256 keys: token checks still accept HS256 tokens signed with JWT_SECRET_KEY
+    if settings.JWT_SECRET_KEY == _BUILT_IN_JWT_SECRET:
+        raise RuntimeError("JWT_SECRET_KEY is the built-in value; set your own in .env before starting")

@@ -267,3 +267,51 @@ async def test_passwords_longer_than_72_bytes_are_refused(client, test_db):
     ok = "Aa1!" + "x" * 68  # exactly 72 bytes is fine
     r = client.post("/auth/change-password", headers=_hdr(u, org), json={"old_password": PASSWORD, "new_password": ok})
     assert r.status_code == 200, r.text
+
+
+# --- final review fixes ---------------------------------------------------------------------------------
+
+def test_built_in_jwt_secret_is_refused_even_with_rs256_keys():
+    """The HS256 fallback in token_service still checks JWT_SECRET_KEY, so it must never be the public default."""
+    from config import check_production_secrets
+
+    with pytest.raises(RuntimeError, match="JWT"):
+        check_production_secrets(_settings(ENV="production", ENCRYPTION_KEY="k" * 44, JWT_PRIVATE_KEY_B64="cHJpdmF0ZQ=="))
+
+
+async def test_an_email_with_capitals_is_locked_like_any_other(client, test_db, lock_emails):
+    org, _ = await _world(test_db)
+    await _user(test_db, org, "Alice.Case@example.com", "owner")
+    for _ in range(auth_routes.MAX_FAILED_ATTEMPTS):
+        assert _login(client, "Alice.Case@example.com", "wrong-password").status_code == 401
+    assert _login(client, "Alice.Case@example.com", PASSWORD).status_code == 423
+
+
+async def test_the_count_goes_up_in_the_database_not_from_a_stale_copy(client, test_db, lock_emails):
+    """Parallel wrong guesses each read the old count; the increment must happen in the database."""
+    from sqlalchemy import update
+
+    org, _ = await _world(test_db)
+    u = await _user(test_db, org, "race@example.com", "owner")
+    await test_db.execute(update(User).where(User.id == u.id).values(failed_login_attempts=auth_routes.MAX_FAILED_ATTEMPTS - 1)
+                          .execution_options(synchronize_session=False))
+    assert u.failed_login_attempts == 0  # this request's copy is stale, as in a parallel request
+    await auth_routes._count_failure(test_db, u, "invalid_credentials", None, None)
+    row = (await test_db.execute(select(User.failed_login_attempts, User.is_locked).where(User.id == u.id))).one()
+    assert row.failed_login_attempts == auth_routes.MAX_FAILED_ATTEMPTS and row.is_locked
+    assert lock_emails == ["race@example.com"]
+    await auth_routes._count_failure(test_db, u, "invalid_credentials", None, None)  # another request crossing too
+    assert lock_emails == ["race@example.com"]  # the email goes once
+
+
+async def test_a_password_reset_lifts_the_lock(client, test_db, lock_emails, events):
+    org, _ = await _world(test_db)
+    u = await _user(test_db, org, "rl@example.com", "owner")
+    for _ in range(auth_routes.MAX_FAILED_ATTEMPTS):
+        _login(client, "rl@example.com", "wrong-password")
+    raw = "reset-" + uuid4().hex
+    test_db.add(PasswordResetToken(user_id=u.id, token_hash=hashlib.sha256(raw.encode()).hexdigest(),
+                                   expires_at=datetime.utcnow() + timedelta(minutes=30)))
+    await test_db.commit()
+    assert client.post("/auth/reset-password", json={"token": raw, "new_password": "Brand-New-Pass99"}).status_code == 200
+    assert _login(client, "rl@example.com", "Brand-New-Pass99").status_code == 200

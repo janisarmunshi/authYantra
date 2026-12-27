@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, HTTPException, Header, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import func, or_, select, update
 
 from config import get_settings
 from database import get_db_session
@@ -180,18 +180,31 @@ def _locked(user: User) -> Optional[HTTPException]:
 
 
 async def _count_failure(db: AsyncSession, user: User, reason: str, ip, ua) -> None:
-    """A wrong password or two-step code: counts toward the lockout; the email goes once, when it starts."""
-    user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
-    if user.failed_login_attempts >= MAX_FAILED_ATTEMPTS and not user.is_locked:
-        user.is_locked = True
-        user.locked_until = datetime.utcnow() + timedelta(minutes=LOCKOUT_MINUTES)
-        import asyncio as _asyncio
-        _asyncio.create_task(send_account_locked_email(user.email, LOCKOUT_MINUTES))
+    """A wrong password or two-step code: counts toward the lockout; the email goes once, when it starts.
+
+    The count goes up in the database (parallel guesses each hold an old copy), and only the request whose
+    update actually sets the lock sends the email."""
+    count = (await db.execute(
+        update(User).where(User.id == user.id)
+        .values(failed_login_attempts=func.coalesce(User.failed_login_attempts, 0) + 1)
+        .returning(User.failed_login_attempts)
+        .execution_options(synchronize_session=False)
+    )).scalar_one()
+    if count >= MAX_FAILED_ATTEMPTS:
+        locked = await db.execute(
+            update(User).where(User.id == user.id, or_(User.is_locked.is_(False), User.is_locked.is_(None)))
+            .values(is_locked=True, locked_until=datetime.utcnow() + timedelta(minutes=LOCKOUT_MINUTES))
+            .execution_options(synchronize_session=False)
+        )
+        if locked.rowcount == 1:
+            import asyncio as _asyncio
+            _asyncio.create_task(send_account_locked_email(user.email, LOCKOUT_MINUTES))
     await AuditService.log(
         db, "user.login", status="failure", user_id=user.id, ip_address=ip, user_agent=ua,
         details={"reason": reason},
     )
     await db.commit()
+    await db.refresh(user)
 
 
 @router.post("/login", response_model=LoginResponse)
@@ -208,8 +221,9 @@ async def login(
     ip = request.client.host if request.client else None
     ua = request.headers.get("User-Agent")
 
+    # the same lookup as the password check below, so an email stored with capitals is locked like any other
     found = (await db.execute(
-        select(User).where(User.email == str(credentials.email).lower())
+        select(User).where(User.email == str(credentials.email))
     )).scalar_one_or_none()
     if found:
         # a locked account is refused before the password is looked at: right or wrong, the same answer
@@ -225,6 +239,9 @@ async def login(
         if found:
             await _count_failure(db, found, error or "invalid_credentials", ip, ua)
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    refusal = _locked(user)  # a second look, in case another request locked it meanwhile
+    if refusal:
+        raise refusal
 
     # Check account active
     if not user.is_active:

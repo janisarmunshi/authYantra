@@ -372,6 +372,10 @@ class UserService:
             if not user:
                 return False, "User not found"
             user.password_hash = await UserService.ahash_password(new_password)
+            # whoever proved they own the account with a reset link can sign in straight away
+            user.is_locked = False
+            user.locked_until = None
+            user.failed_login_attempts = 0
             # a new password ends every session (console and apps): whoever had the old one is signed out
             live = (await db.execute(select(RefreshToken).where(
                 RefreshToken.user_id == user_id, RefreshToken.is_revoked == False))).scalars().all()  # noqa: E712
