@@ -131,12 +131,12 @@ async def test_password_change_and_token_refresh(client):
     )
     assert bad_login.status_code == 401
 
+    # a password change ends every session (security audit 2026-12-27): the old refresh token is refused
     refresh = await client.post(
         "/auth/token/refresh",
         json={"refresh_token": login["refresh_token"]},
     )
-    assert refresh.status_code == 200, refresh.text
-    assert "access_token" in refresh.json()
+    assert refresh.status_code == 401, refresh.text
 
 
 @pytest.mark.asyncio
