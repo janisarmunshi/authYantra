@@ -75,12 +75,28 @@ async def _issue_tokens(db: AsyncSession, user: User, org_id) -> tuple[str, str]
     return access_token, refresh_token
 
 
-def _make_mfa_challenge_token(user_id: UUID, org_id) -> str:
+def _password_mark(password_hash: Optional[str]) -> str:
+    """A short fingerprint of the stored password, so a two-step challenge is tied to the password it was
+    issued under; it says nothing about the password itself."""
+    return hashlib.sha256((password_hash or "").encode()).hexdigest()[:16]
+
+
+async def _password_unchanged(db: AsyncSession, user: User, mark: str) -> bool:
+    """Take the user's lock (a password change takes it too) and re-read the stored password: False when a
+    change landed after the password was checked, so the sign-in must not hand out tokens."""
+    await UserService.lock_user(db, user.id)
+    # only the password is re-read: the sign-in's own unsaved changes (last sign-in, a lifted lock) stay
+    await db.refresh(user, ["password_hash"])
+    return _password_mark(user.password_hash) == mark
+
+
+def _make_mfa_challenge_token(user_id: UUID, org_id, password_mark: str) -> str:
     return TokenService._create_token(
         data={
             "sub": str(user_id),
             "org_id": str(org_id) if org_id else None,
             "type": "mfa_challenge",
+            "pwm": password_mark,
         },
         expires_delta=timedelta(minutes=MFA_CHALLENGE_EXPIRE_MINUTES),
     )
@@ -239,6 +255,7 @@ async def login(
         if found:
             await _count_failure(db, found, error or "invalid_credentials", ip, ua)
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    checked = _password_mark(user.password_hash)  # the password this sign-in proved
     refusal = _locked(user)  # a second look, in case another request locked it meanwhile
     if refusal:
         raise refusal
@@ -282,7 +299,7 @@ async def login(
     # MFA challenge
     if user.mfa_enabled:
         if not credentials.mfa_code:
-            mfa_token = _make_mfa_challenge_token(user.id, active_org_id)
+            mfa_token = _make_mfa_challenge_token(user.id, active_org_id, checked)
             await AuditService.log(db, "user.mfa_challenge_issued", user_id=user.id, ip_address=ip)
             await db.commit()
             return LoginResponse(
@@ -296,6 +313,10 @@ async def login(
         if not mfa_ok:
             await _count_failure(db, user, "invalid_mfa_code", ip, ua)
             raise HTTPException(status_code=401, detail="Invalid MFA code")
+
+    # a password change that landed after the check ends this sign-in too
+    if not await _password_unchanged(db, user, checked):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
 
     # the count is cleared only when the whole sign-in succeeds: a right password alone does not reset
     # the guesses at a two-step code
@@ -344,6 +365,11 @@ async def mfa_challenge(
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired MFA token")
+    # a challenge from before a password change is refused before the code is looked at, so the old
+    # password can't be used to try codes or lock the account
+    stored = (await db.execute(select(User.password_hash).where(User.id == user_id))).scalar_one_or_none()
+    if _password_mark(stored) != (payload.get("pwm") or ""):
+        raise HTTPException(status_code=401, detail="Invalid or expired MFA token")
     refusal = _locked(user)
     if refusal:
         raise refusal
@@ -352,6 +378,10 @@ async def mfa_challenge(
     if not mfa_ok:
         await _count_failure(db, user, "invalid_mfa_code", ip, ua)
         raise HTTPException(status_code=401, detail="Invalid MFA code")
+
+    # the challenge was issued under the password then: a change since ends it
+    if not await _password_unchanged(db, user, payload.get("pwm") or ""):
+        raise HTTPException(status_code=401, detail="Invalid or expired MFA token")
 
     user.failed_login_attempts = 0
     access_token, refresh_token = await _issue_tokens(db, user, org_id)
