@@ -749,6 +749,34 @@ class WebhookDelivery(Base):
     )
 
 
+class Announcement(Base):
+    """A general message to every user of one app (for CountPanda: its bell), written by a platform super
+    user in the console. Only drafts change; a published message is withdrawn and a new one written, so what
+    people read is what was sent. Times are naive UTC like the rest of this schema."""
+
+    __tablename__ = "announcements"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    app_id = Column(UUID(as_uuid=True), ForeignKey("registered_apps.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(10), nullable=False)            # service | promo
+    title = Column(String(80), nullable=False)
+    body = Column(String(500), nullable=False)
+    link_url = Column(String(500), nullable=True)
+    link_label = Column(String(30), nullable=True)
+    show_from = Column(DateTime, nullable=True)          # empty on a draft: set to the publish time
+    show_until = Column(DateTime, nullable=True)
+    status = Column(String(10), nullable=False, default="draft")              # draft | published | withdrawn
+    delivery_status = Column(String(10), nullable=False, default="not_sent")  # not_sent | sending | delivered | failed
+    last_delivery_error = Column(String(300), nullable=True)                  # a short label, never the message
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    published_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    withdrawn_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    published_at = Column(DateTime, nullable=True)
+    withdrawn_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class AppApiKey(Base):
     """
     Per-app API keys with rotation support, scoping, expiry, and usage tracking.
