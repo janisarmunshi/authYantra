@@ -17,12 +17,28 @@ from database import get_db_session
 from models import Announcement, RegisteredApp, User
 from routes.admin import _require_super
 from services.announcement_service import (
-    NotDraft, create_draft, deliver, display_delivery, edit_draft, utcnow, validate,
+    NotDraft, app_host, create_draft, deliver, display_delivery, edit_draft, utcnow, validate,
 )
 from services.audit_service import AuditService
 from services.background import in_background
 
 router = APIRouter(prefix="/admin/platform/apps/{app_id}/announcements", tags=["platform"])
+apps_router = APIRouter(prefix="/admin/platform/announcement-apps", tags=["platform"])
+
+
+@apps_router.get("")
+async def announcement_apps(authorization: str = Header(...), db: AsyncSession = Depends(get_db_session)):
+    """Apps that can take announcements (they have a webhook): id, name and the host links must use.
+    Nothing else, so no keys or secrets reach the console."""
+    await _require_super(db, authorization)
+    apps = (await db.execute(select(RegisteredApp).where(RegisteredApp.webhook_url.isnot(None))
+                             .order_by(RegisteredApp.app_name))).scalars().all()
+    out = []
+    for app in apps:
+        host = app_host(app)
+        if host:
+            out.append({"id": str(app.id), "app_name": app.app_name, "host": host})
+    return out
 
 
 class AnnouncementIn(BaseModel):

@@ -12,6 +12,7 @@ import {
   ClipboardList,
   Network,
   UserSearch,
+  Megaphone,
 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import { usePlatformAccess } from '@/components/ConsoleGate'
@@ -23,6 +24,7 @@ import { cn } from '@/lib/utils'
 const platformItems = [
   { label: 'All organizations', to: '/platform/organizations', icon: Network },
   { label: 'All users', to: '/platform/users', icon: UserSearch },
+  { label: 'Announcements', to: '/platform/announcements', icon: Megaphone },
 ]
 
 const navItems = [

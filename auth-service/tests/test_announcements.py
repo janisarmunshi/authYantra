@@ -424,3 +424,14 @@ async def test_audit_written_without_body(client, test_db, app_row, monkeypatch,
     for entry in logs:
         assert entry.resource_id == aid and str(entry.user_id) == str(su.id)
         assert "Secret" not in json.dumps(entry.details or {})
+
+
+async def test_announcement_apps_super_only_and_minimal(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    _, no_hook = await _platform_app(test_db)  # an app without a webhook is left out
+    plain = await _user(test_db, platform, "plain@example.com", "member")
+    su = await _make_super_user(test_db, platform, "su@example.com")
+    assert client.get("/admin/platform/announcement-apps", headers=_hdr(plain, platform)).status_code == 403
+    r = client.get("/admin/platform/announcement-apps", headers=_hdr(su, platform))
+    assert r.status_code == 200, r.text
+    assert r.json() == [{"id": str(app_row.id), "app_name": app_row.app_name, "host": "countpanda.com"}]

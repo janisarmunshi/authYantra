@@ -177,6 +177,7 @@ app.include_router(app_roles.router)   # per-app role -> permission catalog
 app.include_router(oauth.router)       # OAuth 2.0 / OIDC
 app.include_router(mfa.router)         # MFA management
 app.include_router(platform_announcements.router)  # Platform announcements (super users only)
+app.include_router(platform_announcements.apps_router)
 app.include_router(admin.router)       # Audit logs
 app.include_router(permissions.router)  # Direct endpoint permissions
 app.include_router(catalogs.router)    # Role & endpoint catalogs, per-org rate limits

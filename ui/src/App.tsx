@@ -26,6 +26,7 @@ const AuditLogsPage = lazy(() => import('@/pages/audit/AuditLogsPage').then((m) 
 const PlatformOrganizationsPage = lazy(() => import('@/pages/platform/PlatformOrganizationsPage').then((m) => ({ default: m.PlatformOrganizationsPage })))
 const PlatformOrganizationDetailPage = lazy(() => import('@/pages/platform/PlatformOrganizationDetailPage').then((m) => ({ default: m.PlatformOrganizationDetailPage })))
 const PlatformUsersPage = lazy(() => import('@/pages/platform/PlatformUsersPage').then((m) => ({ default: m.PlatformUsersPage })))
+const PlatformAnnouncementsPage = lazy(() => import('@/pages/platform/PlatformAnnouncementsPage').then((m) => ({ default: m.PlatformAnnouncementsPage })))
 const PlatformUserDetailPage = lazy(() => import('@/pages/platform/PlatformUserDetailPage').then((m) => ({ default: m.PlatformUserDetailPage })))
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -88,6 +89,7 @@ function App() {
         <Route path="platform/organizations/:orgId" element={<PlatformOrganizationDetailPage />} />
         <Route path="platform/users" element={<PlatformUsersPage />} />
         <Route path="platform/users/:userId" element={<PlatformUserDetailPage />} />
+        <Route path="platform/announcements" element={<PlatformAnnouncementsPage />} />
         {/* Organization detail now uses search params for tabs */}
       </Route>
 

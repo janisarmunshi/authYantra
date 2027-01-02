@@ -57,7 +57,57 @@ export interface UserFilters {
   is_active?: boolean
 }
 
+export type AnnouncementKind = 'service' | 'promo'
+export type AnnouncementStatus = 'draft' | 'published' | 'withdrawn'
+export type DeliveryStatus = 'not_sent' | 'sending' | 'delivered' | 'failed' | 'unknown'
+
+/** An app that can take announcements; links in its messages must be on `host`. */
+export interface AnnouncementApp {
+  id: string
+  app_name: string
+  host: string
+}
+
+export interface AnnouncementInput {
+  kind: AnnouncementKind
+  title: string
+  body: string
+  link_url: string | null
+  link_label: string | null
+  show_from: string | null
+  show_until: string | null
+}
+
+/** Times are UTC without an offset, as the server stores them. */
+export interface Announcement extends AnnouncementInput {
+  id: string
+  app_id: string
+  status: AnnouncementStatus
+  delivery_status: DeliveryStatus
+  last_delivery_error: string | null
+  created_at: string
+  published_at: string | null
+  withdrawn_at: string | null
+  published_by_email: string | null
+}
+
+const annBase = (appId: string) => `/admin/platform/apps/${appId}/announcements`
+
 export const platformApi = {
+  announcementApps: () =>
+    apiClient.get<AnnouncementApp[]>('/admin/platform/announcement-apps').then((r) => r.data),
+  announcements: (appId: string) =>
+    apiClient.get<Announcement[]>(annBase(appId)).then((r) => r.data),
+  createAnnouncement: (appId: string, body: AnnouncementInput) =>
+    apiClient.post<Announcement>(annBase(appId), body).then((r) => r.data),
+  editAnnouncement: (appId: string, id: string, body: AnnouncementInput) =>
+    apiClient.patch<Announcement>(`${annBase(appId)}/${id}`, body).then((r) => r.data),
+  publishAnnouncement: (appId: string, id: string) =>
+    apiClient.post<Announcement>(`${annBase(appId)}/${id}/publish`).then((r) => r.data),
+  withdrawAnnouncement: (appId: string, id: string) =>
+    apiClient.post<Announcement>(`${annBase(appId)}/${id}/withdraw`).then((r) => r.data),
+  resendAnnouncement: (appId: string, id: string) =>
+    apiClient.post<Announcement>(`${annBase(appId)}/${id}/resend`).then((r) => r.data),
   orgs: (params: { search?: string } = {}) =>
     apiClient.get<PlatformOrg[]>('/admin/orgs', { params: { limit: 500, ...params } }).then((r) => r.data),
   orgDetail: (orgId: string) =>
