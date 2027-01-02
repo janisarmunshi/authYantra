@@ -19,6 +19,7 @@ from middleware import (
 )
 from routes import auth, health, entra_id, roles, organizations
 from routes import app_roles
+from routes import platform_announcements
 from routes import oauth, mfa, admin, permissions, catalogs, google_auth, social_auth, api_keys, webhooks
 from services.rate_limiter import limiter
 from database import async_engine
@@ -175,6 +176,7 @@ app.include_router(organizations.router)
 app.include_router(app_roles.router)   # per-app role -> permission catalog
 app.include_router(oauth.router)       # OAuth 2.0 / OIDC
 app.include_router(mfa.router)         # MFA management
+app.include_router(platform_announcements.router)  # Platform announcements (super users only)
 app.include_router(admin.router)       # Audit logs
 app.include_router(permissions.router)  # Direct endpoint permissions
 app.include_router(catalogs.router)    # Role & endpoint catalogs, per-org rate limits

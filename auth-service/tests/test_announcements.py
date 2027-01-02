@@ -214,3 +214,213 @@ async def test_app_without_webhook_fails_without_sending(test_db, no_wait):
     await svc.deliver(row.id, "announcement.published", session_factory=_factory(test_db))
     await test_db.refresh(row)
     assert row.delivery_status == "failed"
+
+
+# ---------------------------------------------------------------------------
+# Task 12: superuser-only routes
+# ---------------------------------------------------------------------------
+from sqlalchemy import select  # noqa: E402
+
+from config import get_settings  # noqa: E402
+from models import AuditLog, Organization  # noqa: E402
+from routes import platform_announcements as routes_mod  # noqa: E402
+from tests.test_app_role_catalog import _hdr, _make_super_user, _user  # noqa: E402
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Record what would be delivered; nothing is posted."""
+    calls = []
+
+    def fake_deliver(announcement_id, event, **kw):
+        calls.append((str(announcement_id), event))
+
+        async def _noop():
+            return None
+        return _noop()
+
+    monkeypatch.setattr(routes_mod, "deliver", fake_deliver)
+    monkeypatch.setattr(routes_mod, "in_background", lambda coro: coro.close())
+    return calls
+
+
+async def _platform(test_db, app_row, monkeypatch):
+    platform = await test_db.get(Organization, app_row.organization_id)
+    monkeypatch.setattr(get_settings(), "PLATFORM_ORG_ID", str(platform.id))
+    return platform
+
+
+def _base(app_row):
+    return f"/admin/platform/apps/{app_row.id}/announcements"
+
+
+def _six(client, base, h, some_id):
+    body = {"kind": "service", "title": "T", "body": "B"}
+    return [
+        client.get(base, headers=h),
+        client.post(base, json=body, headers=h),
+        client.patch(f"{base}/{some_id}", json={"title": "X"}, headers=h),
+        client.post(f"{base}/{some_id}/publish", headers=h),
+        client.post(f"{base}/{some_id}/withdraw", headers=h),
+        client.post(f"{base}/{some_id}/resend", headers=h),
+    ]
+
+
+async def _draft_row(test_db, app_row):
+    row = await svc.create_draft(test_db, app_row, _fields(), None)
+    await test_db.commit()
+    return row
+
+
+async def test_org_admin_gets_403_everywhere(client, test_db, app_row, monkeypatch, sent):
+    await _platform(test_db, app_row, monkeypatch)
+    tenant = Organization(id=uuid4(), name="Household")
+    test_db.add(tenant)
+    await test_db.commit()
+    owner = await _user(test_db, tenant, "owner@example.com", "owner")
+    row = await _draft_row(test_db, app_row)
+    for r in _six(client, _base(app_row), _hdr(owner, tenant), row.id):
+        assert r.status_code == 403, r.text
+    assert sent == []
+
+
+async def test_plain_user_403(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    plain = await _user(test_db, platform, "plain@example.com", "member")
+    row = await _draft_row(test_db, app_row)
+    for r in _six(client, _base(app_row), _hdr(plain, platform), row.id):
+        assert r.status_code == 403, r.text
+    assert (await test_db.get(Announcement, row.id)).status == "draft"
+
+
+async def test_no_token_401(client, test_db, app_row):
+    assert client.get(_base(app_row), headers={"Authorization": "Bearer nope"}).status_code == 401
+
+
+async def test_superuser_full_flow(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    su = await _make_super_user(test_db, platform, "su@example.com")
+    h, base = _hdr(su, platform), _base(app_row)
+
+    r = client.post(base, json={"kind": "service", "title": "Planned maintenance", "body": "Down 22:00-23:00 IST.",
+                                "link_url": "https://countpanda.com/status", "link_label": "Status"}, headers=h)
+    assert r.status_code == 201, r.text
+    created = r.json()
+    aid = created["id"]
+    assert created["status"] == "draft" and created["delivery_status"] == "not_sent"
+
+    r = client.patch(f"{base}/{aid}", json={"title": "Planned downtime"}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["title"] == "Planned downtime" and r.json()["body"] == "Down 22:00-23:00 IST."
+
+    r = client.post(f"{base}/{aid}/publish", headers=h)
+    assert r.status_code == 200, r.text
+    pub = r.json()
+    assert pub["status"] == "published" and pub["published_at"] and pub["show_from"]
+    assert pub["published_by_email"] == "su@example.com"
+
+    r = client.post(f"{base}/{aid}/withdraw", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "withdrawn" and r.json()["withdrawn_at"]
+
+    assert sent == [(aid, "announcement.published"), (aid, "announcement.withdrawn")]
+
+    r = client.post(f"{base}/{aid}/resend", headers=h)
+    assert r.status_code == 200, r.text
+    assert sent[-1] == (aid, "announcement.withdrawn")
+
+    listed = client.get(base, headers=h)
+    assert listed.status_code == 200
+    assert [x["id"] for x in listed.json()] == [aid]
+    assert listed.json()[0]["delivery_status"] in ("not_sent", "sending", "delivered", "failed", "unknown")
+
+
+async def test_list_newest_first_and_shows_unknown(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    su = await _make_super_user(test_db, platform, "su@example.com")
+    old = await _draft_row(test_db, app_row)
+    old.created_at = datetime(2026, 12, 1)
+    old.status, old.delivery_status, old.updated_at = "published", "sending", datetime(2026, 12, 1)
+    await test_db.commit()
+    new = await _draft_row(test_db, app_row)
+    rows = client.get(_base(app_row), headers=_hdr(su, platform)).json()
+    assert [x["id"] for x in rows] == [str(new.id), str(old.id)]
+    assert rows[1]["delivery_status"] == "unknown"
+
+
+async def test_bad_link_422(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    su = await _make_super_user(test_db, platform, "su@example.com")
+    r = client.post(_base(app_row), json={"kind": "promo", "title": "Offer", "body": "Half price",
+                                          "link_url": "https://countpanda.com.evil.io/x", "link_label": "Go"},
+                    headers=_hdr(su, platform))
+    assert r.status_code == 422
+    assert "own address" in r.text
+
+
+async def test_other_apps_announcement_404(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    su = await _make_super_user(test_db, platform, "su@example.com")
+    _, other = await _platform_app(test_db)
+    row = await _draft_row(test_db, app_row)
+    r = client.post(f"/admin/platform/apps/{other.id}/announcements/{row.id}/publish", headers=_hdr(su, platform))
+    assert r.status_code == 404
+    assert client.get(f"/admin/platform/apps/{uuid4()}/announcements", headers=_hdr(su, platform)).status_code == 404
+    assert sent == []
+
+
+async def test_publish_published_409(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    su = await _make_super_user(test_db, platform, "su@example.com")
+    row = await _draft_row(test_db, app_row)
+    h, base = _hdr(su, platform), _base(app_row)
+    assert client.post(f"{base}/{row.id}/publish", headers=h).status_code == 200
+    assert client.post(f"{base}/{row.id}/publish", headers=h).status_code == 409
+    assert len(sent) == 1
+
+
+async def test_edit_published_409(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    su = await _make_super_user(test_db, platform, "su@example.com")
+    row = await _draft_row(test_db, app_row)
+    h, base = _hdr(su, platform), _base(app_row)
+    client.post(f"{base}/{row.id}/publish", headers=h)
+    r = client.patch(f"{base}/{row.id}", json={"title": "Changed"}, headers=h)
+    assert r.status_code == 409
+    await test_db.refresh(row)
+    assert row.title == "Planned maintenance"
+
+
+async def test_withdraw_draft_409(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    su = await _make_super_user(test_db, platform, "su@example.com")
+    row = await _draft_row(test_db, app_row)
+    assert client.post(f"{_base(app_row)}/{row.id}/withdraw", headers=_hdr(su, platform)).status_code == 409
+    assert sent == []
+
+
+async def test_resend_draft_409(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    su = await _make_super_user(test_db, platform, "su@example.com")
+    row = await _draft_row(test_db, app_row)
+    assert client.post(f"{_base(app_row)}/{row.id}/resend", headers=_hdr(su, platform)).status_code == 409
+    assert sent == []
+
+
+async def test_audit_written_without_body(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    su = await _make_super_user(test_db, platform, "su@example.com")
+    h, base = _hdr(su, platform), _base(app_row)
+    aid = client.post(base, json={"kind": "service", "title": "Secret title", "body": "Secret body"},
+                      headers=h).json()["id"]
+    client.patch(f"{base}/{aid}", json={"body": "Secret body two"}, headers=h)
+    client.post(f"{base}/{aid}/publish", headers=h)
+    client.post(f"{base}/{aid}/resend", headers=h)
+    client.post(f"{base}/{aid}/withdraw", headers=h)
+    logs = (await test_db.execute(select(AuditLog).where(AuditLog.action.like("announcement.%")))).scalars().all()
+    assert sorted(x.action for x in logs) == sorted([
+        "announcement.create", "announcement.edit", "announcement.publish",
+        "announcement.resend", "announcement.withdraw"])
+    for entry in logs:
+        assert entry.resource_id == aid and str(entry.user_id) == str(su.id)
+        assert "Secret" not in json.dumps(entry.details or {})
