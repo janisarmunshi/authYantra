@@ -13,10 +13,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 from uuid import UUID
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import Announcement, RegisteredApp
@@ -143,3 +144,62 @@ def published_payload(row: Announcement) -> dict[str, Any]:
 
 def withdrawn_payload(row: Announcement) -> dict[str, Any]:
     return {"id": str(row.id), "withdrawn_at": _iso(row.withdrawn_at)}
+
+
+EVENTS = ("announcement.published", "announcement.withdrawn")
+NOT_ACCEPTED = "not accepted by the app"
+
+
+def _accepts(announcement_id: UUID) -> Callable[[httpx.Response], bool]:
+    """Only a 200 naming this message counts: a 204 means the app did not understand the event."""
+    def accept(resp: httpx.Response) -> bool:
+        if resp.status_code != 200:
+            return False
+        try:
+            data = resp.json()
+        except ValueError:
+            return False
+        return isinstance(data, dict) and data.get("accepted") == str(announcement_id)
+    return accept
+
+
+async def _set_outcome(factory, announcement_id: UUID, status: str, error: Optional[str]) -> None:
+    async with factory() as db:
+        row = await db.get(Announcement, announcement_id)
+        if row is not None:
+            row.delivery_status, row.last_delivery_error, row.updated_at = status, error, utcnow()
+            await db.commit()
+
+
+async def deliver(announcement_id: UUID, event: str, *, session_factory=None) -> None:
+    """Send the event to the app and record the outcome on the row. Runs in the background, in its own
+    database sessions (the request's session is gone by then)."""
+    from database import AsyncSessionLocal
+    from services.crypto_service import decrypt
+    from services.webhook_service import WebhookService
+
+    if event not in EVENTS:
+        raise ValueError(f"unknown event {event}")
+    factory = session_factory or AsyncSessionLocal
+    async with factory() as db:
+        row = await db.get(Announcement, announcement_id)
+        if row is None:
+            return
+        app = await db.get(RegisteredApp, row.app_id)
+        url = app.webhook_url if app is not None else None
+        secret = None
+        if url and app.webhook_secret_encrypted:
+            try:
+                secret = decrypt(app.webhook_secret_encrypted)
+            except Exception:  # noqa: BLE001 - an unreadable secret is reported as no webhook
+                secret = None
+        if not url or not secret:
+            row.delivery_status, row.last_delivery_error, row.updated_at = "failed", "app has no webhook", utcnow()
+            await db.commit()
+            return
+        payload = published_payload(row) if event == "announcement.published" else withdrawn_payload(row)
+        row.delivery_status, row.last_delivery_error, row.updated_at = "sending", None, utcnow()
+        await db.commit()
+    make_request = WebhookService.signed_app_request(secret, event, payload)
+    ok = await WebhookService._post_with_retry(url, make_request, accept=_accepts(announcement_id))
+    await _set_outcome(factory, announcement_id, "delivered" if ok else "failed", None if ok else NOT_ACCEPTED)

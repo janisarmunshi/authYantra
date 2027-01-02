@@ -148,8 +148,10 @@ class WebhookService:
         url: str,
         make_request: Callable[[], Tuple[bytes, Dict[str, str]]],
         attempt: int = 1,
-    ) -> None:
-        """POST with retry/backoff. make_request is called per attempt (fresh timestamp/signature)."""
+        accept: Optional[Callable[[httpx.Response], bool]] = None,
+    ) -> bool:
+        """POST with retry/backoff; True once an attempt succeeds. make_request is called per attempt (fresh
+        timestamp/signature). ``accept`` decides what counts as success (default: any 2xx)."""
         body, headers = make_request()
         status_code = error = None
         ok = False
@@ -157,26 +159,23 @@ class WebhookService:
             async with httpx.AsyncClient(timeout=10) as client:
                 resp = await client.post(url, content=body, headers=headers)
             status_code = resp.status_code
-            ok = resp.is_success
+            ok = accept(resp) if accept is not None else resp.is_success
         except Exception as exc:
             error = str(exc)[:500]
-        if not ok:
-            logger.warning("Webhook delivery failed (attempt %d) for %s: %s",
-                           attempt, url, error or f"HTTP {status_code}")
-            if attempt < MAX_RETRIES:
-                await asyncio.sleep(RETRY_DELAYS[attempt - 1])
-                await WebhookService._post_with_retry(url, make_request, attempt + 1)
+        if ok:
+            return True
+        logger.warning("Webhook delivery failed (attempt %d) for %s: %s",
+                       attempt, url, error or f"HTTP {status_code}")
+        if attempt < MAX_RETRIES:
+            await asyncio.sleep(RETRY_DELAYS[attempt - 1])
+            return await WebhookService._post_with_retry(url, make_request, attempt + 1, accept)
+        return False
 
     @staticmethod
-    async def _deliver_app(
-        app_id: UUID,
-        url: str,
-        secret: str,
-        event_type: str,
-        payload: Dict[str, Any],
-        attempt: int = 1,
-    ) -> None:
-        """Deliver an app-level event. Signs f"{ts}." + body; writes no WebhookDelivery rows."""
+    def signed_app_request(
+        secret: str, event_type: str, payload: Dict[str, Any]
+    ) -> Callable[[], Tuple[bytes, Dict[str, str]]]:
+        """A request maker for an app-level event: signs f"{ts}." + body with a fresh timestamp each call."""
         full_payload = {
             "event": event_type,
             "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
@@ -194,6 +193,19 @@ class WebhookService:
                 "X-AuthYantra-Signature-256": f"sha256={signature}",
             }
 
+        return make_request
+
+    @staticmethod
+    async def _deliver_app(
+        app_id: UUID,
+        url: str,
+        secret: str,
+        event_type: str,
+        payload: Dict[str, Any],
+        attempt: int = 1,
+    ) -> None:
+        """Deliver an app-level event. Signs f"{ts}." + body; writes no WebhookDelivery rows."""
+        make_request = WebhookService.signed_app_request(secret, event_type, payload)
         await WebhookService._post_with_retry(url, make_request, attempt)
 
     @staticmethod
