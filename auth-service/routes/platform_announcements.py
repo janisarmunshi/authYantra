@@ -113,6 +113,10 @@ async def _audit(db: AsyncSession, action: str, info: dict, row: Announcement) -
 
 
 async def _finish(db: AsyncSession, action: str, info: dict, row: Announcement, event: Optional[str] = None) -> dict:
+    if event:
+        # in the same commit as the change, so the console never shows the previous send's outcome,
+        # and a restart before the task starts leaves "sending" (shown as unknown, with Resend)
+        row.delivery_status, row.last_delivery_error, row.updated_at = "sending", None, utcnow()
     await _audit(db, action, info, row)
     await db.commit()
     await db.refresh(row)

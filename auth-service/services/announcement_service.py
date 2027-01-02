@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import Announcement, RegisteredApp
@@ -163,12 +164,21 @@ def _accepts(announcement_id: UUID) -> Callable[[httpx.Response], bool]:
     return accept
 
 
-async def _set_outcome(factory, announcement_id: UUID, status: str, error: Optional[str]) -> None:
+# the state each event reports; an outcome for an event the row has moved past is dropped
+EVENT_STATUS = {"announcement.published": "published", "announcement.withdrawn": "withdrawn"}
+
+
+async def _set_outcome(factory, announcement_id: UUID, expected: str, status: str, error: Optional[str]) -> None:
+    """Record the outcome only if the row is still in the state that was sent. One conditional UPDATE, so a
+    withdrawal made while a publish was retrying keeps its own (newer) delivery status."""
     async with factory() as db:
-        row = await db.get(Announcement, announcement_id)
-        if row is not None:
-            row.delivery_status, row.last_delivery_error, row.updated_at = status, error, utcnow()
-            await db.commit()
+        await db.execute(
+            update(Announcement)
+            .where(Announcement.id == announcement_id, Announcement.status == expected)
+            .values(delivery_status=status, last_delivery_error=error, updated_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
 
 
 async def deliver(announcement_id: UUID, event: str, *, session_factory=None) -> None:
@@ -183,8 +193,8 @@ async def deliver(announcement_id: UUID, event: str, *, session_factory=None) ->
     factory = session_factory or AsyncSessionLocal
     async with factory() as db:
         row = await db.get(Announcement, announcement_id)
-        if row is None:
-            return
+        if row is None or row.status != EVENT_STATUS[event]:
+            return  # moved on since (e.g. withdrawn while a publish waited): never send a stale event
         app = await db.get(RegisteredApp, row.app_id)
         url = app.webhook_url if app is not None else None
         secret = None
@@ -202,4 +212,5 @@ async def deliver(announcement_id: UUID, event: str, *, session_factory=None) ->
         await db.commit()
     make_request = WebhookService.signed_app_request(secret, event, payload)
     ok = await WebhookService._post_with_retry(url, make_request, accept=_accepts(announcement_id))
-    await _set_outcome(factory, announcement_id, "delivered" if ok else "failed", None if ok else NOT_ACCEPTED)
+    await _set_outcome(factory, announcement_id, EVENT_STATUS[event],
+                       "delivered" if ok else "failed", None if ok else NOT_ACCEPTED)

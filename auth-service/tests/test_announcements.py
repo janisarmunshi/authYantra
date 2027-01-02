@@ -435,3 +435,42 @@ async def test_announcement_apps_super_only_and_minimal(client, test_db, app_row
     r = client.get("/admin/platform/announcement-apps", headers=_hdr(su, platform))
     assert r.status_code == 200, r.text
     assert r.json() == [{"id": str(app_row.id), "app_name": app_row.app_name, "host": "countpanda.com"}]
+
+# ---------------------------------------------------------------------------
+# Final review fix: a delivery outcome never overwrites a newer state
+# ---------------------------------------------------------------------------
+@respx.mock
+async def test_outcome_dropped_when_withdrawn_during_publish_send(test_db, app_row, no_wait):
+    row = await _published(test_db, app_row)
+
+    def withdraw_meanwhile(request):
+        row.status, row.withdrawn_at = "withdrawn", NOW  # the admin withdrew while the publish was in flight
+        row.delivery_status = "sending"
+        return httpx.Response(200, json={"accepted": str(row.id)})
+
+    respx.post(HOOK_URL).mock(side_effect=withdraw_meanwhile)
+    await svc.deliver(row.id, "announcement.published", session_factory=_factory(test_db))
+    await test_db.refresh(row)
+    assert row.status == "withdrawn" and row.delivery_status == "sending"
+
+
+@respx.mock
+async def test_stale_event_not_sent(test_db, app_row, no_wait):
+    row = await _published(test_db, app_row)
+    row.status, row.withdrawn_at, row.delivery_status = "withdrawn", NOW, "sending"
+    await test_db.commit()
+    route = respx.post(HOOK_URL).mock(return_value=httpx.Response(200, json={"accepted": str(row.id)}))
+    await svc.deliver(row.id, "announcement.published", session_factory=_factory(test_db))
+    await test_db.refresh(row)
+    assert route.call_count == 0 and row.delivery_status == "sending"
+
+
+async def test_routes_mark_sending_before_background(client, test_db, app_row, monkeypatch, sent):
+    platform = await _platform(test_db, app_row, monkeypatch)
+    su = await _make_super_user(test_db, platform, "su@example.com")
+    row = await _draft_row(test_db, app_row)
+    row.delivery_status = "delivered"
+    await test_db.commit()
+    h, base = _hdr(su, platform), _base(app_row)
+    assert client.post(f"{base}/{row.id}/publish", headers=h).json()["delivery_status"] == "sending"
+    assert client.post(f"{base}/{row.id}/withdraw", headers=h).json()["delivery_status"] == "sending"
